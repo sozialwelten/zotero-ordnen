@@ -591,7 +591,10 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben):
         print(f"Probe, in Zotero nichts geändert. Die Dateien liegen zum Ansehen in {KLEIN}.")
 
 
-def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200):
+ZU_GROSS = ZUSTAND / "import_zu_gross.tsv"
+
+
+def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200, hoechstens=0):
     auftraege, sonst, pruefen = auftraege_lesen(tabelle)
     pfade = sammlungsbaum(z)
     fehlende_ziele = sorted({ziel for a in auftraege for ziel in a["ziele"]} - pfade.keys())
@@ -607,7 +610,7 @@ def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200)
     anhaenge = [i["data"] for i in z.alle("items") if i["data"]["itemType"] == "attachment"]
     vorhanden = {d.get("md5") for d in anhaenge if d.get("md5")}
 
-    fehlt, schon, offen = [], [], []
+    fehlt, schon, offen, zu_gross = [], [], [], []
     print(f"Prüfe {sum(len(a['dateien']) for a in auftraege)} Dateien ...")
     for a in auftraege:
         weg = [p for p in a["dateien"] if not p.exists()]
@@ -616,6 +619,9 @@ def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200)
             continue
         if a["kennung"] in erledigt:
             schon.append(a)
+            continue
+        if hoechstens and sum(p.stat().st_size for p in a["dateien"]) > hoechstens * 1e6:
+            zu_gross.append(a)
             continue
         if len(a["dateien"]) == 1:
             a["md5"] = pruefsumme(a["dateien"][0])
@@ -643,6 +649,16 @@ def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200)
         if len(a["dateien"]) > 1:
             print(f"  zusammengeführt: {a['titel']} aus {len(a['dateien'])} Kapiteln")
     print(f"Schon in Zotero oder im Protokoll: {len(schon)}")
+    if zu_gross:
+        ZU_GROSS.parent.mkdir(parents=True, exist_ok=True)
+        with open(ZU_GROSS, "w", encoding="utf-8") as f:
+            f.write("kennung\tMB\tziele\tpfad\n")
+            for a in zu_gross:
+                mb = sum(p.stat().st_size for p in a["dateien"]) / 1e6
+                f.write(f"{a['kennung']}\t{mb:.1f}\t{'; '.join(sorted(a['ziele']))}\t{a['dateien'][0]}\n")
+        print(f"Über {hoechstens} MB, diesmal ausgelassen: {len(zu_gross)}, Liste in {ZU_GROSS}")
+        for a in zu_gross:
+            print(f"  {sum(p.stat().st_size for p in a['dateien']) / 1e6:5.0f} MB  {a['name']}")
     if verwaist:
         print(f"Anhänge ohne Datei aus einem abgebrochenen Lauf, werden vorher gelöscht: {len(verwaist)}")
         for d in verwaist:
@@ -740,6 +756,8 @@ def main():
     i.add_argument("--verkleinern-ab", type=int, default=0, metavar="MB",
                    help="PDFs ab dieser Größe vor dem Hochladen mit Ghostscript verkleinern")
     i.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
+    i.add_argument("--hoechstens", type=int, default=0, metavar="MB",
+                   help="Dateien über dieser Größe auslassen und auflisten")
     v = unter.add_parser("aufbereiten", help="Scans mit Texterkennung versehen und große PDFs verkleinern")
     v.add_argument("--ab", type=int, default=80, metavar="MB", help="verkleinern ab dieser Größe (Standard 80 MB)")
     v.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
@@ -756,7 +774,8 @@ def main():
     elif args.befehl == "aufraeumen":
         befehl_aufraeumen(z, plan, args.schreiben)
     elif args.befehl == "importieren":
-        befehl_importieren(z, args.tabelle, args.schreiben, args.grenze, args.verkleinern_ab, args.dpi)
+        befehl_importieren(z, args.tabelle, args.schreiben, args.grenze, args.verkleinern_ab, args.dpi,
+                           args.hoechstens)
     elif args.befehl == "aufbereiten":
         befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben)
 
