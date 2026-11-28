@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen
-und Einträge umsortieren.
+"""zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
+Einträge umsortieren und alte Sammlungen entfernen.
 
 Arbeitet über die lokale Schnittstelle von Zotero 10 (http://localhost:23119/api/).
 Zotero muss laufen, und unter Einstellungen > Erweitert muss der Zugriff
@@ -231,6 +231,49 @@ def befehl_umsortieren(z, plan, schreiben, ausfuehrlich):
     print(f"Umsortiert: {len(aenderungen)} Einträge. Die alten Sammlungen bestehen weiter.")
 
 
+def befehl_aufraeumen(z, plan, schreiben):
+    struktur = set(plan.get("struktur", []))
+    sammlungen = {c["key"]: c for c in z.alle("collections")}
+    pfade = sammlungsbaum(z)
+    fehlend = sorted(p for p in struktur if p not in pfade)
+    if fehlend:
+        sys.exit("Sammlungen aus dem Plan fehlen, erst 'sammlungen --schreiben' ausführen:\n  " +
+                 "\n  ".join(fehlend))
+    im_plan = {pfade[p] for p in struktur}
+    alt = {k: p for p, k in pfade.items() if p not in struktur}
+    if not alt:
+        print("Keine Sammlungen außerhalb des Plans.")
+        return
+
+    verwaist = []
+    for item in z.alle("items/top"):
+        d = item["data"]
+        bisher = set(d.get("collections", []))
+        if bisher & alt.keys() and not bisher & im_plan:
+            verwaist.append(d.get("title") or d["key"])
+
+    print(f"Sammlungen außerhalb des Plans: {len(alt)}")
+    for k, p in sorted(alt.items(), key=lambda x: x[1]):
+        anzahl = sammlungen[k].get("meta", {}).get("numItems", "?")
+        print(f"  {anzahl:>4}  {p}")
+    if verwaist:
+        print(f"Abbruch: {len(verwaist)} Einträge liegen nur in alten Sammlungen "
+              "und wären danach in keiner Sammlung mehr:")
+        for t in verwaist:
+            print(f"  {t}")
+        sys.exit(1)
+    print("Jeder Eintrag aus diesen Sammlungen liegt auch in einer Sammlung des Plans.")
+    if not schreiben:
+        print("Probelauf, nichts geändert. Mit --schreiben löschen.")
+        return
+    z.anmelden()
+    for k in sorted(alt, key=lambda k: (-alt[k].count("/"), alt[k])):
+        version = z.anfrage("GET", f"{BIB}/collections/{k}")["version"]
+        z.anfrage("DELETE", f"{BIB}/collections/{k}", kopf={"If-Unmodified-Since-Version": str(version)})
+        print(f"  gelöscht: {alt[k]}")
+    print(f"Gelöscht: {len(alt)} Sammlungen. Die Einträge bleiben erhalten.")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -240,6 +283,8 @@ def main():
     u = unter.add_parser("umsortieren", help="Einträge den neuen Sammlungen zuordnen")
     u.add_argument("--schreiben", action="store_true")
     u.add_argument("--ausfuehrlich", action="store_true", help="jede Änderung einzeln zeigen")
+    a = unter.add_parser("aufraeumen", help="Sammlungen löschen, die nicht im Plan stehen")
+    a.add_argument("--schreiben", action="store_true")
     args = parser.parse_args()
     plan = plan_laden(args.plan)
     z = Zotero()
@@ -247,6 +292,8 @@ def main():
         befehl_sammlungen(z, plan, args.schreiben)
     elif args.befehl == "umsortieren":
         befehl_umsortieren(z, plan, args.schreiben, args.ausfuehrlich)
+    elif args.befehl == "aufraeumen":
+        befehl_aufraeumen(z, plan, args.schreiben)
 
 
 if __name__ == "__main__":

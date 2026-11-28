@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an und ordnet die vorhandenen Einträge den neuen Sammlungen zu. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu und entfernt danach die Sammlungen, die nicht mehr im Plan stehen. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 ## Voraussetzungen
 
@@ -15,9 +15,11 @@ python3 zotero_ordnen.py sammlungen
 python3 zotero_ordnen.py sammlungen --schreiben
 python3 zotero_ordnen.py umsortieren [--ausfuehrlich]
 python3 zotero_ordnen.py umsortieren --schreiben
+python3 zotero_ordnen.py aufraeumen
+python3 zotero_ordnen.py aufraeumen --schreiben
 ```
 
-Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. Die alten Sammlungen lassen sich danach in Zotero löschen, die Einträge bleiben dabei erhalten. `umsortieren` bricht ab, solange Zielsammlungen fehlen.
+Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
 
 Jede Änderung eines Eintrags geht mit `If-Unmodified-Since-Version` an Zotero. Hat sich ein Eintrag seit dem Lesen geändert, lehnt Zotero die Änderung ab, und das Programm hält an.
 
@@ -46,7 +48,7 @@ Unter `umsortieren` steht für jede alte Sammlung, wohin ihre Einträge kommen. 
 
 ## Grenzen
 
-Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Es löscht weder Sammlungen noch Einträge.
+Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht.
 
 ## Lizenz
 
