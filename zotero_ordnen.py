@@ -387,9 +387,16 @@ def anhang_mit_datei(z, key, pfad, md5, name=None):
     return fehler
 
 
-def eintrag_loeschen(z, key):
-    version = z.anfrage("GET", f"{BIB}/items/{key}")["version"]
-    z.anfrage("DELETE", f"{BIB}/items/{key}", kopf={"If-Unmodified-Since-Version": str(version)})
+def eintrag_loeschen(z, key, titel=""):
+    """Löscht einen Eintrag. Scheitert das, bleibt es bei einem Hinweis."""
+    try:
+        version = z.anfrage("GET", f"{BIB}/items/{key}")["version"]
+        z.anfrage("DELETE", f"{BIB}/items/{key}", kopf={"If-Unmodified-Since-Version": str(version)})
+        return True
+    except SystemExit as e:
+        print(f"  Hinweis: leerer Anhang {titel} ({key}) ließ sich nicht löschen ({e.code}). "
+              "In Zotero von Hand in den Papierkorb legen.")
+        return False
 
 
 def seitenzahl(pfad):
@@ -659,7 +666,7 @@ def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200)
 
     z.anmelden()
     for d in verwaist:
-        eintrag_loeschen(z, d["key"])
+        eintrag_loeschen(z, d["key"], d.get("title", ""))
     ARBEIT.mkdir(parents=True, exist_ok=True)
     fehlgeschlagen = []
     neu_protokoll = not PROTOKOLL.exists()
@@ -697,7 +704,7 @@ def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200)
             key = antwort["success"]["0"]
             fehler = anhang_mit_datei(z, key, pfad, a["md5"], a["name"])
             if fehler:
-                eintrag_loeschen(z, key)
+                eintrag_loeschen(z, key, a["titel"])
                 mb = pfad.stat().st_size / 1e6
                 fehlgeschlagen.append((a, pfad, mb, fehler))
                 print(f"  nicht hochgeladen ({mb:.0f} MB): {pfad.name}: {fehler}")
