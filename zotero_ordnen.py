@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
-Einträge umsortieren, alte Sammlungen entfernen und Dateien importieren.
+Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren und PDFs aufbereiten.
 
 Arbeitet über die lokale Schnittstelle von Zotero 10 (http://localhost:23119/api/).
 Zotero muss laufen, und unter Einstellungen > Erweitert muss der Zugriff
@@ -36,6 +36,8 @@ TABELLE = ZUSTAND / "zotero_einteilung_vorschlag.tsv"
 PROTOKOLL = ZUSTAND / "import_protokoll.tsv"
 FEHLGESCHLAGEN = ZUSTAND / "import_fehlgeschlagen.tsv"
 ARBEIT = Path("/tmp/zotero-ordnen")
+KLEIN = ARBEIT / "klein"
+DATENORDNER = Path.home() / "Zotero"
 INHALTSTYP = {".pdf": "application/pdf", ".epub": "application/epub+zip",
               ".djvu": "image/vnd.djvu", ".mobi": "application/x-mobipocket-ebook"}
 OHNE_EIGENEN_EINTRAG = {"note", "attachment", "annotation"}
@@ -82,6 +84,10 @@ class Zotero:
             sys.exit(f"Fehler {e.code} bei {methode} {pfad}: {text}")
         except urllib.error.URLError as e:
             sys.exit(f"Zotero nicht erreichbar ({e.reason}). Läuft Zotero?")
+        except TimeoutError:
+            sys.exit(f"Zotero hat auf {methode} {pfad} zehn Minuten lang nicht geantwortet. "
+                     "Zotero prüfen, notfalls neu starten, dann denselben Befehl erneut ausführen. "
+                     "Ein dabei entstandener leerer Anhang wird beim nächsten Lauf gelöscht.")
 
     def alle(self, pfad):
         ergebnis, start = [], 0
@@ -343,10 +349,10 @@ def auftraege_lesen(tabelle):
     return auftraege, sonst, pruefen
 
 
-def datei_hochladen(z, key, pfad, md5):
+def datei_hochladen(z, key, pfad, md5, name=None):
     st = pfad.stat()
     antwort = z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
-                        formular={"md5": md5, "filename": pfad.name, "filesize": st.st_size,
+                        formular={"md5": md5, "filename": name or pfad.name, "filesize": st.st_size,
                                   "mtime": int(st.st_mtime * 1000)})
     if antwort.get("exists"):
         return
@@ -367,12 +373,12 @@ def datei_hochladen(z, key, pfad, md5):
               formular={"upload": antwort["uploadKey"]})
 
 
-def anhang_mit_datei(z, key, pfad, md5):
+def anhang_mit_datei(z, key, pfad, md5, name=None):
     """Lädt die Datei hoch, mit einem zweiten Versuch. Gibt None oder die Fehlermeldung zurück."""
     fehler = None
     for versuch in (1, 2):
         try:
-            datei_hochladen(z, key, pfad, md5)
+            datei_hochladen(z, key, pfad, md5, name)
             return None
         except (RuntimeError, SystemExit, urllib.error.URLError, OSError) as e:
             fehler = str(e.code if isinstance(e, SystemExit) else e)
@@ -386,7 +392,199 @@ def eintrag_loeschen(z, key):
     z.anfrage("DELETE", f"{BIB}/items/{key}", kopf={"If-Unmodified-Since-Version": str(version)})
 
 
-def befehl_importieren(z, tabelle, schreiben, grenze):
+def seitenzahl(pfad):
+    aus = subprocess.run(["pdfinfo", str(pfad)], capture_output=True, text=True)
+    m = re.search(r"^Pages:\s+(\d+)", aus.stdout, re.M)
+    return int(m.group(1)) if m else None
+
+
+def pdf_verkleinern(quelle, ziel, dpi):
+    """Rechnet ein PDF mit Ghostscript neu. Gibt (angenommen, Grund) zurück.
+    Angenommen wird das Ergebnis nur, wenn es höchstens zwei Drittel so groß ist
+    und dieselbe Seitenzahl hat."""
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    if not ziel.exists():
+        tmp = ziel.with_suffix(".teil")
+        befehl = ["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=pdfwrite",
+                  "-dCompatibilityLevel=1.6", "-dPDFSETTINGS=/ebook",
+                  "-dDownsampleColorImages=true", f"-dColorImageResolution={dpi}",
+                  "-dDownsampleGrayImages=true", f"-dGrayImageResolution={dpi}",
+                  "-dDownsampleMonoImages=true", f"-dMonoImageResolution={max(dpi, 300)}",
+                  "-dColorImageDownsampleThreshold=1.2", "-dGrayImageDownsampleThreshold=1.2",
+                  "-dDetectDuplicateImages=true", "-dCompressFonts=true",
+                  f"-sOutputFile={tmp}", str(quelle)]
+        lauf = subprocess.run(befehl, capture_output=True, text=True)
+        if lauf.returncode != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            return False, "Ghostscript-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:120]
+        tmp.rename(ziel)
+    alt, neu = quelle.stat().st_size, ziel.stat().st_size
+    if neu > alt * 2 / 3:
+        return False, f"kaum kleiner ({neu / 1e6:.0f} MB)"
+    s_alt, s_neu = seitenzahl(quelle), seitenzahl(ziel)
+    if s_alt != s_neu:
+        return False, f"Seitenzahl weicht ab ({s_alt} statt {s_neu})"
+    return True, ""
+
+
+def werkzeuge_pruefen(*namen):
+    fehlt = [n for n in namen if not shutil.which(n)]
+    if fehlt:
+        sys.exit("Es fehlen: " + ", ".join(fehlt) + ". Pakete: ghostscript, poppler-utils.")
+
+
+def speicherdatei(key, data):
+    ordner = DATENORDNER / "storage" / key
+    name = data.get("filename")
+    if name and (ordner / name).exists():
+        return ordner / name
+    if ordner.is_dir():
+        kandidaten = [f for f in ordner.iterdir() if f.is_file() and not f.name.startswith(".")
+                      and f.suffix.lower() == ".pdf"]
+        if len(kandidaten) == 1:
+            return kandidaten[0]
+    return None
+
+
+AUFBEREITET = ZUSTAND / "aufbereitet.tsv"
+
+
+def hat_text(pfad, seiten=6, mindestens=300):
+    try:
+        t = subprocess.run(["pdftotext", "-l", str(seiten), "-q", str(pfad), "-"], capture_output=True,
+                           text=True, errors="replace", timeout=120).stdout
+    except subprocess.TimeoutExpired:
+        return False
+    return len(re.sub(r"\s", "", t)) >= mindestens
+
+
+def pdf_texterkennung(quelle, ziel):
+    """Legt mit ocrmypdf eine Textschicht an. Gibt (angenommen, Grund) zurück."""
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    if not ziel.exists():
+        tmp = ziel.with_suffix(".teil")
+        lauf = subprocess.run(["ocrmypdf", "-q", "-l", "deu+eng", "--skip-text", "--output-type", "pdf",
+                               "--optimize", "1", str(quelle), str(tmp)], capture_output=True, text=True)
+        if lauf.returncode != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            return False, "ocrmypdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:120]
+        tmp.rename(ziel)
+    if seitenzahl(quelle) != seitenzahl(ziel):
+        return False, "Seitenzahl weicht nach der Texterkennung ab"
+    if not hat_text(ziel, mindestens=100):
+        return False, "auch nach der Texterkennung kaum Text"
+    return True, ""
+
+
+def datei_ersetzen(z, key, alt_md5, pfad, name):
+    """Ersetzt die Datei eines Anhangs. Gibt None oder die Fehlermeldung zurück."""
+    try:
+        st = pfad.stat()
+        neu_md5 = pruefsumme(pfad)
+        antwort = z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-Match": alt_md5},
+                            formular={"md5": neu_md5, "filename": name, "filesize": st.st_size,
+                                      "mtime": int(st.st_mtime * 1000)})
+        if not antwort.get("exists"):
+            url = antwort["url"]
+            if url.startswith("/"):
+                url = BASIS.rsplit("/api", 1)[0] + url
+            req = urllib.request.Request(url, data=pfad.read_bytes(), method="POST")
+            req.add_header("Content-Type", antwort.get("contentType") or "application/octet-stream")
+            with urllib.request.urlopen(req, timeout=600):
+                pass
+            z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-Match": alt_md5},
+                      formular={"upload": antwort["uploadKey"]})
+        return None
+    except (urllib.error.HTTPError, urllib.error.URLError, SystemExit, OSError) as e:
+        return str(e.code if isinstance(e, SystemExit) else e)
+
+
+def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben):
+    werkzeuge_pruefen("gs", "pdfinfo", "pdftotext", *(["ocrmypdf"] if texterkennung else []))
+    erledigt = set()
+    if AUFBEREITET.exists():
+        with open(AUFBEREITET, encoding="utf-8") as f:
+            erledigt = {zeile.split("\t")[0] for zeile in f if zeile.strip()}
+    print("Prüfe PDF-Anhänge auf Größe" + (" und Textschicht" if texterkennung else "") + " ...", flush=True)
+    kandidaten = []
+    for item in z.alle("items"):
+        d = item["data"]
+        if d["itemType"] != "attachment" or d.get("linkMode") != "imported_file" or d["key"] in erledigt:
+            continue
+        pfad = speicherdatei(d["key"], d)
+        if not pfad or pfad.suffix.lower() != ".pdf":
+            continue
+        gross = pfad.stat().st_size >= ab_mb * 1e6
+        ocr = texterkennung and not hat_text(pfad)
+        if gross or ocr:
+            kandidaten.append((d, pfad, ocr, gross))
+    kandidaten.sort(key=lambda x: (not x[2], -x[1].stat().st_size))
+    n_ocr = sum(1 for k in kandidaten if k[2])
+    n_gross = sum(1 for k in kandidaten if k[3])
+    mb = sum(k[1].stat().st_size for k in kandidaten) / 1e6
+    mb_text = f"{mb:,.0f}".replace(",", ".")
+    print(f"Zu bearbeiten: {len(kandidaten)} PDFs, zusammen {mb_text} MB. "
+          f"Texterkennung: {n_ocr}, ab {ab_mb} MB zum Verkleinern: {n_gross}.")
+    if not schreiben and not probe:
+        for d, pfad, ocr, gross in kandidaten:
+            was = " + ".join(x for x, ja in (("Texterkennung", ocr), ("verkleinern", gross)) if ja)
+            print(f"  {pfad.stat().st_size / 1e6:6.0f} MB  {was:28} {pfad.name[:70]}")
+        print("Probelauf, nichts bearbeitet. Mit --probe N die ersten N nach "
+              f"{KLEIN} rechnen, mit --schreiben alle bearbeiten und in Zotero ersetzen.")
+        return
+    if probe and not schreiben:
+        kandidaten = kandidaten[:probe]
+    else:
+        z.anmelden()
+    vorher = nachher = 0
+    fehler_liste = []
+    for nr, (d, pfad, ocr, gross) in enumerate(kandidaten, 1):
+        md5 = pruefsumme(pfad)
+        alt = pfad.stat().st_size / 1e6
+        aktuell, schritte = pfad, []
+        if ocr:
+            ziel = KLEIN / f"{d['key']}_{md5[:8]}_ocr.pdf"
+            ok, grund = pdf_texterkennung(aktuell, ziel)
+            if ok:
+                aktuell = ziel
+                schritte.append("Texterkennung")
+            else:
+                schritte.append(f"keine Texterkennung ({grund})")
+        if aktuell.stat().st_size >= ab_mb * 1e6:
+            ziel = KLEIN / f"{d['key']}_{md5[:8]}_{'ocr_' if aktuell != pfad else ''}{dpi}.pdf"
+            ok, grund = pdf_verkleinern(aktuell, ziel, dpi)
+            if ok:
+                aktuell = ziel
+                schritte.append("verkleinert")
+            else:
+                schritte.append(f"nicht verkleinert ({grund})")
+        neu = aktuell.stat().st_size / 1e6
+        zeile = f"{nr:4}/{len(kandidaten)} {alt:6.0f} -> {neu:5.0f} MB  {pfad.name[:60]}  {', '.join(schritte)}"
+        if aktuell == pfad:
+            print(f"{zeile}  bleibt", flush=True)
+            continue
+        vorher += alt
+        nachher += neu
+        if not schreiben:
+            print(f"{zeile}  Probe: {aktuell}", flush=True)
+            continue
+        fehler = datei_ersetzen(z, d["key"], md5, aktuell, pfad.name)
+        if fehler:
+            fehler_liste.append(pfad.name)
+            print(f"{zeile}  NICHT ersetzt: {fehler}", flush=True)
+            continue
+        AUFBEREITET.parent.mkdir(parents=True, exist_ok=True)
+        with open(AUFBEREITET, "a", encoding="utf-8") as f:
+            f.write(f"{d['key']}\t{md5}\t{pruefsumme(aktuell)}\t{', '.join(schritte)}\t{pfad.name}\n")
+        print(f"{zeile}  ersetzt", flush=True)
+    print(f"Zusammen {vorher:,.0f} MB -> {nachher:,.0f} MB.".replace(",", "."))
+    if fehler_liste:
+        print(f"Nicht ersetzt: {len(fehler_liste)}")
+    if not schreiben:
+        print(f"Probe, in Zotero nichts geändert. Die Dateien liegen zum Ansehen in {KLEIN}.")
+
+
+def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200):
     auftraege, sonst, pruefen = auftraege_lesen(tabelle)
     pfade = sammlungsbaum(z)
     fehlende_ziele = sorted({ziel for a in auftraege for ziel in a["ziele"]} - pfade.keys())
@@ -476,6 +674,18 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
                 a["md5"] = pruefsumme(pfad)
             else:
                 pfad = a["dateien"][0]
+                if (verkleinern_ab and pfad.suffix.lower() == ".pdf"
+                        and pfad.stat().st_size >= verkleinern_ab * 1e6):
+                    werkzeuge_pruefen("gs", "pdfinfo")
+                    klein = KLEIN / f"import_{a['md5'][:12]}_{dpi}.pdf"
+                    ok, grund = pdf_verkleinern(pfad, klein, dpi)
+                    if ok:
+                        print(f"  verkleinert: {pfad.name} {pfad.stat().st_size / 1e6:.0f} -> "
+                              f"{klein.stat().st_size / 1e6:.0f} MB")
+                        pfad = klein
+                        a["md5"] = pruefsumme(klein)
+                    else:
+                        print(f"  nicht verkleinert: {pfad.name}: {grund}")
             endung = pfad.suffix.lower()
             eintrag = {"itemType": "attachment", "linkMode": "imported_file", "title": a["titel"],
                        "contentType": INHALTSTYP.get(endung, "application/octet-stream"), "charset": "",
@@ -485,7 +695,7 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
             if antwort.get("failed") or "0" not in antwort.get("success", {}):
                 sys.exit(f"Anlegen fehlgeschlagen bei {a['kennung']}: {antwort.get('failed')}")
             key = antwort["success"]["0"]
-            fehler = anhang_mit_datei(z, key, pfad, a["md5"])
+            fehler = anhang_mit_datei(z, key, pfad, a["md5"], a["name"])
             if fehler:
                 eintrag_loeschen(z, key)
                 mb = pfad.stat().st_size / 1e6
@@ -520,6 +730,15 @@ def main():
     i.add_argument("--tabelle", type=Path, default=TABELLE, help=f"Einteilung (Standard: {TABELLE})")
     i.add_argument("--schreiben", action="store_true")
     i.add_argument("--grenze", type=int, default=0, help="höchstens so viele Anhänge importieren")
+    i.add_argument("--verkleinern-ab", type=int, default=0, metavar="MB",
+                   help="PDFs ab dieser Größe vor dem Hochladen mit Ghostscript verkleinern")
+    i.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
+    v = unter.add_parser("aufbereiten", help="Scans mit Texterkennung versehen und große PDFs verkleinern")
+    v.add_argument("--ab", type=int, default=80, metavar="MB", help="verkleinern ab dieser Größe (Standard 80 MB)")
+    v.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
+    v.add_argument("--ohne-texterkennung", action="store_true", help="nur verkleinern")
+    v.add_argument("--probe", type=int, default=0, metavar="N", help="die ersten N nur zur Ansicht rechnen")
+    v.add_argument("--schreiben", action="store_true")
     args = parser.parse_args()
     plan = plan_laden(args.plan)
     z = Zotero()
@@ -530,7 +749,9 @@ def main():
     elif args.befehl == "aufraeumen":
         befehl_aufraeumen(z, plan, args.schreiben)
     elif args.befehl == "importieren":
-        befehl_importieren(z, args.tabelle, args.schreiben, args.grenze)
+        befehl_importieren(z, args.tabelle, args.schreiben, args.grenze, args.verkleinern_ab, args.dpi)
+    elif args.befehl == "aufbereiten":
+        befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben)
 
 
 if __name__ == "__main__":

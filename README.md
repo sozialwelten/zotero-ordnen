@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu entfernt danach die Sammlungen, die nicht mehr im Plan stehen, und importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen versieht Scans mit einer Textschicht und verkleinert große PDF-Anhänge. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 ## Voraussetzungen
 
@@ -18,7 +18,9 @@ python3 zotero_ordnen.py umsortieren --schreiben
 python3 zotero_ordnen.py aufraeumen
 python3 zotero_ordnen.py aufraeumen --schreiben
 python3 zotero_ordnen.py importieren [--tabelle DATEI]
-python3 zotero_ordnen.py importieren --schreiben [--grenze N]
+python3 zotero_ordnen.py importieren --schreiben [--grenze N] [--verkleinern-ab MB] [--dpi N]
+python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--probe N]
+python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung]
 ```
 
 Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
@@ -32,6 +34,16 @@ Jede Änderung eines Eintrags geht mit `If-Unmodified-Since-Version` an Zotero. 
 Jede Datei wird als eigenständiger Anhang mit gespeicherter Datei angelegt und über den Upload der lokalen Schnittstelle in den Zotero-Datenordner kopiert. Die Quelldatei bleibt unverändert. Titel und Metadaten holt danach Zotero selbst: Anhänge markieren und im Kontextmenü „Metadaten abrufen“ wählen. Zeilen, deren `grund` mit „Kapitel eines Lehrbuchs“ beginnt, werden je Ordner mit `pdfunite` (poppler-utils) in Dateinamensreihenfolge zu einer PDF zusammengeführt. Heißt der Ordner „Titel (Autor)“, bekommt der Anhang den Titel „Autor - Titel“.
 
 Vor dem Import berechnet das Programm für jede Datei die MD5-Prüfsumme und überspringt Dateien, die schon als Anhang in Zotero liegen. Jeder fertige Anhang wird mit Schlüssel und Prüfsumme in `~/.local/state/zotero-aufraeumen/import_protokoll.tsv` vermerkt. Ein abgebrochener Lauf lässt sich deshalb einfach neu starten. Anhänge, die ein abgebrochener Lauf ohne Datei hinterlassen hat, erkennt der nächste Lauf am Titel und am fehlenden MD5-Wert, sofern sie höchstens drei Tage alt sind, und löscht sie vorher. Scheitert das Hochladen einer Datei auch beim zweiten Versuch, löscht das Programm den eben angelegten Anhang wieder, macht mit der nächsten Datei weiter und schreibt die gescheiterten Dateien nach `~/.local/state/zotero-aufraeumen/import_fehlgeschlagen.tsv`. In Zotero 10.0.8 scheiterten so Dateien um 300 MB mit Fehler 500, solche Dateien lassen sich in Zotero von Hand in die Sammlung ziehen. Mit `--grenze N` importiert ein Lauf höchstens N Anhänge, etwa für einen ersten Versuch mit wenigen Dateien.
+
+## Aufbereiten
+
+`aufbereiten` sucht alle PDF-Anhänge mit gespeicherter Datei, die auf den ersten sechs Seiten weniger als 300 Zeichen Text haben oder mindestens 80 MB groß sind (`--ab`). Scans ohne Text bekommen mit `ocrmypdf` (Deutsch und Englisch, `--skip-text`) eine Textschicht. Danach lassen sie sich durchsuchen, und „Metadaten abrufen“ in Zotero findet eher etwas. Große Dateien rechnet Ghostscript neu, Bilder in Farbe und Graustufen mit 200 dpi (`--dpi`), Strichbilder mit mindestens 300 dpi. Text und Textschicht bleiben erhalten. Ein verkleinertes Ergebnis wird nur genommen, wenn es höchstens zwei Drittel so groß ist und laut `pdfinfo` dieselbe Seitenzahl hat, eine Texterkennung nur bei gleicher Seitenzahl und vorhandenem Text.
+
+Ohne weitere Angabe listet der Befehl nur, was er tun würde. `--probe N` rechnet die ersten N Dateien nach `/tmp/zotero-ordnen/klein/`, ohne in Zotero etwas zu ändern. `--schreiben` bearbeitet alle und ersetzt die Datei des Anhangs über die lokale Schnittstelle (`If-Match` mit der alten Prüfsumme), schon gerechnete Dateien werden wiederverwendet. Jeder ersetzte Anhang kommt nach `~/.local/state/zotero-aufraeumen/aufbereitet.tsv` und wird beim nächsten Lauf übersprungen. Zotero lädt die neuen Dateien beim nächsten Abgleich hoch. `--ohne-texterkennung` verkleinert nur.
+
+`importieren --verkleinern-ab MB` verkleinert PDFs ab der angegebenen Größe schon vor dem Hochladen. Das hilft bei Dateien, an denen das Hochladen über die lokale Schnittstelle scheitert.
+
+Gebraucht werden `gs` (ghostscript), `pdfinfo` und `pdftotext` (poppler-utils) sowie für die Texterkennung `ocrmypdf` mit den Sprachdaten `tesseract-ocr-deu`.
 
 ## Plan
 
