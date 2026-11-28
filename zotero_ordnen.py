@@ -814,6 +814,30 @@ def befehl_anhaengen(z, ordner, schreiben, aufraeumen):
         print(f"{weg} angehängte Dateien aus {ordner} in den Papierkorb gelegt.")
 
 
+def befehl_eingang(z, plan, schreiben):
+    ziel = plan.get("eingang", "99 Eingang")
+    pfade = sammlungsbaum(z)
+    if ziel not in pfade:
+        sys.exit(f"Sammlung fehlt: {ziel}")
+    lose = [i["data"] for i in z.alle("items/top") if not i["data"].get("collections")
+            and not i["data"].get("deleted")]
+    print(f"Einträge ohne Sammlung: {len(lose)}")
+    for d in lose[:30]:
+        print(f"  {(d.get('title') or d['itemType'])[:90]}")
+    if len(lose) > 30:
+        print(f"  … und {len(lose) - 30} weitere")
+    if not lose:
+        return
+    if not schreiben:
+        print(f"Probelauf, nichts geändert. Mit --schreiben nach „{ziel}“ legen.")
+        return
+    z.anmelden()
+    for d in lose:
+        z.anfrage("PATCH", f"{BIB}/items/{d['key']}", {"collections": [pfade[ziel]]},
+                  {"If-Unmodified-Since-Version": str(d["version"])})
+    print(f"Nach „{ziel}“ gelegt: {len(lose)}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -825,6 +849,8 @@ def main():
     u.add_argument("--ausfuehrlich", action="store_true", help="jede Änderung einzeln zeigen")
     a = unter.add_parser("aufraeumen", help="Sammlungen löschen, die nicht im Plan stehen")
     a.add_argument("--schreiben", action="store_true")
+    e = unter.add_parser("eingang", help="Einträge ohne Sammlung nach „99 Eingang“ legen")
+    e.add_argument("--schreiben", action="store_true")
     h = unter.add_parser("anhaengen", help="PDFs aus einem Ordner per ISBN oder DOI an vorhandene Einträge hängen")
     h.add_argument("--ordner", type=Path, default=Path.home() / "Downloads")
     h.add_argument("--schreiben", action="store_true")
@@ -853,6 +879,8 @@ def main():
         befehl_umsortieren(z, plan, args.schreiben, args.ausfuehrlich)
     elif args.befehl == "aufraeumen":
         befehl_aufraeumen(z, plan, args.schreiben)
+    elif args.befehl == "eingang":
+        befehl_eingang(z, plan, args.schreiben)
     elif args.befehl == "anhaengen":
         befehl_anhaengen(z, args.ordner, args.schreiben, args.aufraeumen)
     elif args.befehl == "importieren":

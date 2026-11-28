@@ -19,6 +19,7 @@ python3 zotero_ordnen.py aufraeumen
 python3 zotero_ordnen.py aufraeumen --schreiben
 python3 zotero_ordnen.py importieren [--tabelle DATEI]
 python3 zotero_ordnen.py importieren --schreiben [--grenze N] [--verkleinern-ab MB] [--dpi N] [--hoechstens MB]
+python3 zotero_ordnen.py eingang [--schreiben]
 python3 zotero_ordnen.py anhaengen [--ordner DIR] [--schreiben] [--aufraeumen]
 python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--probe N]
 python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung]
@@ -35,6 +36,10 @@ Jede Änderung eines Eintrags geht mit `If-Unmodified-Since-Version` an Zotero. 
 Jede Datei wird als eigenständiger Anhang mit gespeicherter Datei angelegt und über den Upload der lokalen Schnittstelle in den Zotero-Datenordner kopiert. Die Quelldatei bleibt unverändert. Titel und Metadaten holt danach Zotero selbst: Anhänge markieren und im Kontextmenü „Metadaten abrufen“ wählen. Zeilen, deren `grund` mit „Kapitel eines Lehrbuchs“ beginnt, werden je Ordner mit `pdfunite` (poppler-utils) in Dateinamensreihenfolge zu einer PDF zusammengeführt. Heißt der Ordner „Titel (Autor)“, bekommt der Anhang den Titel „Autor - Titel“.
 
 Vor dem Import berechnet das Programm für jede Datei die MD5-Prüfsumme und überspringt Dateien, die schon als Anhang in Zotero liegen. Jeder fertige Anhang wird mit Schlüssel und Prüfsumme in `~/.local/state/zotero-aufraeumen/import_protokoll.tsv` vermerkt. Ein abgebrochener Lauf lässt sich deshalb einfach neu starten. Anhänge, die ein abgebrochener Lauf ohne Datei hinterlassen hat, erkennt der nächste Lauf am Titel und am fehlenden MD5-Wert, sofern sie höchstens drei Tage alt sind, und löscht sie vorher. Scheitert das Hochladen einer Datei auch beim zweiten Versuch, löscht das Programm den eben angelegten Anhang wieder, macht mit der nächsten Datei weiter und schreibt die gescheiterten Dateien nach `~/.local/state/zotero-aufraeumen/import_fehlgeschlagen.tsv`. In Zotero 10.0.8 scheiterten so Dateien um 300 MB mit Fehler 500, solche Dateien lassen sich in Zotero von Hand in die Sammlung ziehen. Mit `--grenze N` importiert ein Lauf höchstens N Anhänge, etwa für einen ersten Versuch mit wenigen Dateien. Mit `--hoechstens MB` lässt ein Lauf größere Dateien aus und schreibt sie nach `~/.local/state/zotero-aufraeumen/import_zu_gross.tsv`. Solche Dateien lassen sich in Zotero von Hand in die Sammlung ziehen.
+
+## Eingang
+
+`eingang` legt alle Einträge der obersten Ebene, die in keiner Sammlung liegen, in die Sammlung „99 Eingang“. Ein anderer Name lässt sich im Plan mit `eingang = "…"` festlegen. So bleibt nichts unsortiert, was etwa der Zotero Connector ohne gewählte Sammlung gespeichert hat.
 
 ## Anhängen
 
