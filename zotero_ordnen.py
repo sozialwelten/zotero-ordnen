@@ -775,7 +775,7 @@ def befehl_anhaengen(z, ordner, schreiben, aufraeumen):
         z.anmelden()
     for p, d in paare:
         kinder = z.anfrage("GET", f"{BIB}/items/{d['key']}/children")
-        hat_datei = any(k["data"].get("linkMode") == "imported_file" and
+        hat_datei = any(k["data"].get("linkMode") in ("imported_file", "imported_url") and
                         k["data"].get("contentType") in ("application/pdf", "application/epub+zip") for k in kinder)
         zeile = f"  {p.name[:45]:45} -> {(d.get('title') or '')[:60]}"
         if hat_datei:
