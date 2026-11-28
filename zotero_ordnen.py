@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
-Einträge umsortieren und alte Sammlungen entfernen.
+Einträge umsortieren, alte Sammlungen entfernen und Dateien importieren.
 
 Arbeitet über die lokale Schnittstelle von Zotero 10 (http://localhost:23119/api/).
 Zotero muss laufen, und unter Einstellungen > Erweitert muss der Zugriff
@@ -8,12 +8,17 @@ anderer Anwendungen erlaubt sein. Ohne --schreiben zeigt jeder Befehl nur,
 was er tun würde.
 """
 import argparse
+import csv
+import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -24,6 +29,12 @@ APP = "zotero-ordnen"
 KONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "zotero-ordnen"
 SCHLUESSEL = KONFIG / "schluessel"
 PLAN = KONFIG / "plan.toml"
+ZUSTAND = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "zotero-aufraeumen"
+TABELLE = ZUSTAND / "zotero_einteilung_vorschlag.tsv"
+PROTOKOLL = ZUSTAND / "import_protokoll.tsv"
+ARBEIT = Path("/tmp/zotero-ordnen")
+INHALTSTYP = {".pdf": "application/pdf", ".epub": "application/epub+zip",
+              ".djvu": "image/vnd.djvu", ".mobi": "application/x-mobipocket-ebook"}
 OHNE_EIGENEN_EINTRAG = {"note", "attachment", "annotation"}
 
 
@@ -40,10 +51,15 @@ class Zotero:
                 sys.exit("Zotero meldet keine Zotero-Server-ID. Läuft Zotero 10 oder neuer?")
         return self.server_id
 
-    def anfrage(self, methode, pfad, daten=None, kopf=None):
-        body = json.dumps(daten).encode() if daten is not None else None
+    def anfrage(self, methode, pfad, daten=None, kopf=None, formular=None):
+        if formular is not None:
+            body = urllib.parse.urlencode(formular, quote_via=urllib.parse.quote).encode()
+            typ = "application/x-www-form-urlencoded"
+        else:
+            body = json.dumps(daten).encode() if daten is not None else None
+            typ = "application/json"
         req = urllib.request.Request(f"{BASIS}/{pfad}", data=body, method=methode)
-        req.add_header("Content-Type", "application/json")
+        req.add_header("Content-Type", typ)
         for k, v in (kopf or {}).items():
             req.add_header(k, v)
         if methode != "GET":
@@ -274,6 +290,173 @@ def befehl_aufraeumen(z, plan, schreiben):
     print(f"Gelöscht: {len(alt)} Sammlungen. Die Einträge bleiben erhalten.")
 
 
+def quelle(datei):
+    """Pfade der Einteilung sind relativ zu ~/Nextcloud/Wolkenstadt, außer ~/Downloads."""
+    if datei.startswith("Downloads/"):
+        return Path.home() / datei
+    return Path.home() / "Nextcloud" / "Wolkenstadt" / datei
+
+
+def pruefsumme(pfad):
+    h = hashlib.md5()
+    with open(pfad, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def auftraege_lesen(tabelle):
+    """Liest die Einteilung. Ergebnis: Importaufträge und Zähler der übrigen Zeilen."""
+    if not tabelle.exists():
+        sys.exit(f"Einteilung nicht gefunden: {tabelle}")
+    with open(tabelle, encoding="utf-8", newline="") as f:
+        zeilen = list(csv.DictReader(f, delimiter="\t"))
+    auftraege, kapitel, sonst = [], defaultdict(lambda: {"dateien": [], "ziele": set(), "datei": []}), Counter()
+    pruefen = []
+    for r in zeilen:
+        if r["art"] != "Zotero":
+            sonst[r["art"]] += 1
+            if r["art"] == "Prüfen":
+                pruefen.append(r["datei"])
+            continue
+        ziele = {r["ziel"]}
+        m = re.search(r"zusätzlich (\d\d .+)$", r["grund"])
+        if m:
+            ziele.add(m.group(1).strip())
+        p = quelle(r["datei"])
+        if r["grund"].startswith("Kapitel eines Lehrbuchs"):
+            k = kapitel[p.parent]
+            k["dateien"].append(p)
+            k["ziele"] |= ziele
+            k["datei"].append(r["datei"])
+            continue
+        auftraege.append({"titel": p.stem, "name": p.name, "dateien": [p], "ziele": ziele,
+                          "kennung": r["datei"]})
+    for ordner, k in kapitel.items():
+        m = re.match(r"(.+?) \((.+)\)$", ordner.name)
+        titel = f"{m.group(2)} - {m.group(1)}" if m else ordner.name
+        auftraege.append({"titel": titel, "name": titel + ".pdf", "dateien": sorted(k["dateien"]),
+                          "ziele": k["ziele"], "kennung": str(Path(k["datei"][0]).parent) + "/*"})
+    return auftraege, sonst, pruefen
+
+
+def datei_hochladen(z, key, pfad, md5):
+    st = pfad.stat()
+    antwort = z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
+                        formular={"md5": md5, "filename": pfad.name, "filesize": st.st_size,
+                                  "mtime": int(st.st_mtime * 1000)})
+    if antwort.get("exists"):
+        return
+    url = antwort["url"]
+    if url.startswith("/"):
+        url = BASIS.rsplit("/api", 1)[0] + url
+    with open(pfad, "rb") as f:
+        inhalt = f.read()
+    req = urllib.request.Request(url, data=inhalt, method="POST")
+    req.add_header("Content-Type", antwort.get("contentType") or "application/octet-stream")
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            if r.status != 201:
+                sys.exit(f"Hochladen von {pfad.name}: unerwartete Antwort {r.status}")
+    except urllib.error.HTTPError as e:
+        sys.exit(f"Hochladen von {pfad.name} fehlgeschlagen ({e.code}): {e.read().decode(errors='replace')}")
+    z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
+              formular={"upload": antwort["uploadKey"]})
+
+
+def befehl_importieren(z, tabelle, schreiben, grenze):
+    auftraege, sonst, pruefen = auftraege_lesen(tabelle)
+    pfade = sammlungsbaum(z)
+    fehlende_ziele = sorted({ziel for a in auftraege for ziel in a["ziele"]} - pfade.keys())
+    if fehlende_ziele:
+        sys.exit("Zielsammlungen fehlen:\n  " + "\n  ".join(fehlende_ziele))
+    if any(len(a["dateien"]) > 1 for a in auftraege) and not shutil.which("pdfunite"):
+        sys.exit("pdfunite fehlt (Paket poppler-utils), es wird zum Zusammenführen von Kapiteln gebraucht.")
+
+    erledigt = set()
+    if PROTOKOLL.exists():
+        with open(PROTOKOLL, encoding="utf-8", newline="") as f:
+            erledigt = {r["kennung"] for r in csv.DictReader(f, delimiter="\t")}
+    vorhanden = {i["data"].get("md5") for i in z.alle("items")
+                 if i["data"]["itemType"] == "attachment" and i["data"].get("md5")}
+
+    fehlt, schon, offen = [], [], []
+    print(f"Prüfe {sum(len(a['dateien']) for a in auftraege)} Dateien ...")
+    for a in auftraege:
+        weg = [p for p in a["dateien"] if not p.exists()]
+        if weg:
+            fehlt.extend(weg)
+            continue
+        if a["kennung"] in erledigt:
+            schon.append(a)
+            continue
+        if len(a["dateien"]) == 1:
+            a["md5"] = pruefsumme(a["dateien"][0])
+            if a["md5"] in vorhanden:
+                schon.append(a)
+                continue
+        offen.append(a)
+
+    zaehler = Counter(z for a in offen for z in a["ziele"])
+    groesse = sum(p.stat().st_size for a in offen for p in a["dateien"]) / 1e6
+    print("Neue Anhänge je Sammlung:")
+    for ziel in sorted(zaehler):
+        print(f"  {zaehler[ziel]:5}  {ziel}")
+    mb = f"{groesse:,.0f}".replace(",", ".")
+    print(f"Zu importieren: {len(offen)} Anhänge aus "
+          f"{sum(len(a['dateien']) for a in offen)} Dateien, zusammen {mb} MB.")
+    for a in offen:
+        if len(a["dateien"]) > 1:
+            print(f"  zusammengeführt: {a['titel']} aus {len(a['dateien'])} Kapiteln")
+    print(f"Schon in Zotero oder im Protokoll: {len(schon)}")
+    if fehlt:
+        print(f"Dateien nicht gefunden: {len(fehlt)}")
+        for p in fehlt[:20]:
+            print(f"  {p}")
+    print("Nicht importiert laut Einteilung: " +
+          ", ".join(f"{k} {v}" for k, v in sorted(sonst.items())))
+    for d in pruefen:
+        print(f"  Prüfen, an bestehenden Eintrag hängen: {d}")
+    if not offen:
+        return
+    if grenze:
+        offen = offen[:grenze]
+    if not schreiben:
+        print("Probelauf, nichts geändert. Mit --schreiben importieren"
+              + (f", hier begrenzt auf {grenze}." if grenze else "."))
+        return
+
+    z.anmelden()
+    ARBEIT.mkdir(parents=True, exist_ok=True)
+    neu_protokoll = not PROTOKOLL.exists()
+    PROTOKOLL.parent.mkdir(parents=True, exist_ok=True)
+    with open(PROTOKOLL, "a", encoding="utf-8", newline="") as prot:
+        if neu_protokoll:
+            prot.write("kennung\tmd5\tschluessel\tziele\n")
+        for nr, a in enumerate(offen, 1):
+            if len(a["dateien"]) > 1:
+                pfad = ARBEIT / a["name"]
+                subprocess.run(["pdfunite", *map(str, a["dateien"]), str(pfad)], check=True)
+                a["md5"] = pruefsumme(pfad)
+            else:
+                pfad = a["dateien"][0]
+            endung = pfad.suffix.lower()
+            eintrag = {"itemType": "attachment", "linkMode": "imported_file", "title": a["titel"],
+                       "contentType": INHALTSTYP.get(endung, "application/octet-stream"), "charset": "",
+                       "filename": a["name"], "collections": sorted(pfade[p] for p in a["ziele"]),
+                       "tags": [], "relations": {}, "note": ""}
+            antwort = z.anfrage("POST", f"{BIB}/items", [eintrag])
+            if antwort.get("failed") or "0" not in antwort.get("success", {}):
+                sys.exit(f"Anlegen fehlgeschlagen bei {a['kennung']}: {antwort.get('failed')}")
+            key = antwort["success"]["0"]
+            datei_hochladen(z, key, pfad, a["md5"])
+            prot.write(f"{a['kennung']}\t{a['md5']}\t{key}\t{'; '.join(sorted(a['ziele']))}\n")
+            prot.flush()
+            if nr % 25 == 0 or nr == len(offen):
+                print(f"  {nr} von {len(offen)}")
+    print(f"Importiert: {len(offen)} Anhänge. Protokoll: {PROTOKOLL}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -285,6 +468,10 @@ def main():
     u.add_argument("--ausfuehrlich", action="store_true", help="jede Änderung einzeln zeigen")
     a = unter.add_parser("aufraeumen", help="Sammlungen löschen, die nicht im Plan stehen")
     a.add_argument("--schreiben", action="store_true")
+    i = unter.add_parser("importieren", help="Dateien nach der Einteilungstabelle als Anhänge importieren")
+    i.add_argument("--tabelle", type=Path, default=TABELLE, help=f"Einteilung (Standard: {TABELLE})")
+    i.add_argument("--schreiben", action="store_true")
+    i.add_argument("--grenze", type=int, default=0, help="höchstens so viele Anhänge importieren")
     args = parser.parse_args()
     plan = plan_laden(args.plan)
     z = Zotero()
@@ -294,6 +481,8 @@ def main():
         befehl_umsortieren(z, plan, args.schreiben, args.ausfuehrlich)
     elif args.befehl == "aufraeumen":
         befehl_aufraeumen(z, plan, args.schreiben)
+    elif args.befehl == "importieren":
+        befehl_importieren(z, args.tabelle, args.schreiben, args.grenze)
 
 
 if __name__ == "__main__":

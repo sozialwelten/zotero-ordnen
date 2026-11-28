@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu und entfernt danach die Sammlungen, die nicht mehr im Plan stehen. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu entfernt danach die Sammlungen, die nicht mehr im Plan stehen, und importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 ## Voraussetzungen
 
@@ -17,11 +17,21 @@ python3 zotero_ordnen.py umsortieren [--ausfuehrlich]
 python3 zotero_ordnen.py umsortieren --schreiben
 python3 zotero_ordnen.py aufraeumen
 python3 zotero_ordnen.py aufraeumen --schreiben
+python3 zotero_ordnen.py importieren [--tabelle DATEI]
+python3 zotero_ordnen.py importieren --schreiben [--grenze N]
 ```
 
 Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
 
 Jede Änderung eines Eintrags geht mit `If-Unmodified-Since-Version` an Zotero. Hat sich ein Eintrag seit dem Lesen geändert, lehnt Zotero die Änderung ab, und das Programm hält an.
+
+## Import
+
+`importieren` liest eine Einteilungstabelle (Tabulator getrennt, Standard `~/.local/state/zotero-aufraeumen/zotero_einteilung_vorschlag.tsv`) mit den Spalten `art`, `ziel`, `sicherheit`, `grund`, `datei` und `MB`. Importiert werden nur Zeilen mit `art` gleich `Zotero`. `ziel` ist der Pfad der Zielsammlung. Steht in `grund` am Ende „zusätzlich“ mit einem weiteren Sammlungspfad, kommt der Anhang auch dorthin. `datei` ist relativ zu `~/Nextcloud/Wolkenstadt`, bei Pfaden, die mit `Downloads/` beginnen, relativ zum Home-Verzeichnis.
+
+Jede Datei wird als eigenständiger Anhang mit gespeicherter Datei angelegt und über den Upload der lokalen Schnittstelle in den Zotero-Datenordner kopiert. Die Quelldatei bleibt unverändert. Titel und Metadaten holt danach Zotero selbst: Anhänge markieren und im Kontextmenü „Metadaten abrufen“ wählen. Zeilen, deren `grund` mit „Kapitel eines Lehrbuchs“ beginnt, werden je Ordner mit `pdfunite` (poppler-utils) in Dateinamensreihenfolge zu einer PDF zusammengeführt. Heißt der Ordner „Titel (Autor)“, bekommt der Anhang den Titel „Autor - Titel“.
+
+Vor dem Import berechnet das Programm für jede Datei die MD5-Prüfsumme und überspringt Dateien, die schon als Anhang in Zotero liegen. Jeder fertige Anhang wird mit Schlüssel und Prüfsumme in `~/.local/state/zotero-aufraeumen/import_protokoll.tsv` vermerkt. Ein abgebrochener Lauf lässt sich deshalb einfach neu starten. Mit `--grenze N` importiert ein Lauf höchstens N Anhänge, etwa für einen ersten Versuch mit wenigen Dateien.
 
 ## Plan
 
