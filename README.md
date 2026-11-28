@@ -29,7 +29,7 @@ Jede Änderung eines Eintrags geht mit `If-Unmodified-Since-Version` an Zotero. 
 
 ## Import
 
-`importieren` liest eine Einteilungstabelle (Tabulator getrennt, Standard `~/.local/state/zotero-aufraeumen/zotero_einteilung_vorschlag.tsv`) mit den Spalten `art`, `ziel`, `sicherheit`, `grund`, `datei` und `MB`. Importiert werden nur Zeilen mit `art` gleich `Zotero`. `ziel` ist der Pfad der Zielsammlung. Steht in `grund` am Ende „zusätzlich“ mit einem weiteren Sammlungspfad, kommt der Anhang auch dorthin. `datei` ist relativ zu `~/Nextcloud/Wolkenstadt`, bei Pfaden, die mit `Downloads/` beginnen, relativ zum Home-Verzeichnis.
+`importieren` liest eine Einteilungstabelle (Tabulator getrennt, Standard `~/.local/state/zotero-aufraeumen/zotero_einteilung_vorschlag.tsv`) mit den Spalten `art`, `ziel`, `sicherheit`, `grund`, `datei` und `MB`. Importiert werden nur Zeilen mit `art` gleich `Zotero`. `ziel` ist der Pfad der Zielsammlung. Steht in `grund` am Ende „zusätzlich“ mit einem weiteren Sammlungspfad, kommt der Anhang auch dorthin. `datei` ist relativ zu `~/Nextcloud/Wolkenstadt`, bei Pfaden, die mit `Downloads/` beginnen, relativ zum Home-Verzeichnis. Absolute Pfade gelten, wie sie sind.
 
 Jede Datei wird als eigenständiger Anhang mit gespeicherter Datei angelegt und über den Upload der lokalen Schnittstelle in den Zotero-Datenordner kopiert. Die Quelldatei bleibt unverändert. Titel und Metadaten holt danach Zotero selbst: Anhänge markieren und im Kontextmenü „Metadaten abrufen“ wählen. Zeilen, deren `grund` mit „Kapitel eines Lehrbuchs“ beginnt, werden je Ordner mit `pdfunite` (poppler-utils) in Dateinamensreihenfolge zu einer PDF zusammengeführt. Heißt der Ordner „Titel (Autor)“, bekommt der Anhang den Titel „Autor - Titel“.
 

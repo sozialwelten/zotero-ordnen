@@ -300,7 +300,10 @@ def befehl_aufraeumen(z, plan, schreiben):
 
 
 def quelle(datei):
-    """Pfade der Einteilung sind relativ zu ~/Nextcloud/Wolkenstadt, außer ~/Downloads."""
+    """Pfade der Einteilung sind relativ zu ~/Nextcloud/Wolkenstadt, außer ~/Downloads
+    und absoluten Pfaden."""
+    if datei.startswith("/"):
+        return Path(datei)
     if datei.startswith("Downloads/"):
         return Path.home() / datei
     return Path.home() / "Nextcloud" / "Wolkenstadt" / datei
