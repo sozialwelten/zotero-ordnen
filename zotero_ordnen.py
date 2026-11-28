@@ -20,7 +20,9 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BASIS = "http://localhost:23119/api"
@@ -32,6 +34,7 @@ PLAN = KONFIG / "plan.toml"
 ZUSTAND = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "zotero-aufraeumen"
 TABELLE = ZUSTAND / "zotero_einteilung_vorschlag.tsv"
 PROTOKOLL = ZUSTAND / "import_protokoll.tsv"
+FEHLGESCHLAGEN = ZUSTAND / "import_fehlgeschlagen.tsv"
 ARBEIT = Path("/tmp/zotero-ordnen")
 INHALTSTYP = {".pdf": "application/pdf", ".epub": "application/epub+zip",
               ".djvu": "image/vnd.djvu", ".mobi": "application/x-mobipocket-ebook"}
@@ -357,11 +360,30 @@ def datei_hochladen(z, key, pfad, md5):
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             if r.status != 201:
-                sys.exit(f"Hochladen von {pfad.name}: unerwartete Antwort {r.status}")
+                raise RuntimeError(f"unerwartete Antwort {r.status}")
     except urllib.error.HTTPError as e:
-        sys.exit(f"Hochladen von {pfad.name} fehlgeschlagen ({e.code}): {e.read().decode(errors='replace')}")
+        raise RuntimeError(f"{e.code}: {e.read().decode(errors='replace')}")
     z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
               formular={"upload": antwort["uploadKey"]})
+
+
+def anhang_mit_datei(z, key, pfad, md5):
+    """Lädt die Datei hoch, mit einem zweiten Versuch. Gibt None oder die Fehlermeldung zurück."""
+    fehler = None
+    for versuch in (1, 2):
+        try:
+            datei_hochladen(z, key, pfad, md5)
+            return None
+        except (RuntimeError, SystemExit, urllib.error.URLError, OSError) as e:
+            fehler = str(e.code if isinstance(e, SystemExit) else e)
+            if versuch == 1:
+                time.sleep(3)
+    return fehler
+
+
+def eintrag_loeschen(z, key):
+    version = z.anfrage("GET", f"{BIB}/items/{key}")["version"]
+    z.anfrage("DELETE", f"{BIB}/items/{key}", kopf={"If-Unmodified-Since-Version": str(version)})
 
 
 def befehl_importieren(z, tabelle, schreiben, grenze):
@@ -377,8 +399,8 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
     if PROTOKOLL.exists():
         with open(PROTOKOLL, encoding="utf-8", newline="") as f:
             erledigt = {r["kennung"] for r in csv.DictReader(f, delimiter="\t")}
-    vorhanden = {i["data"].get("md5") for i in z.alle("items")
-                 if i["data"]["itemType"] == "attachment" and i["data"].get("md5")}
+    anhaenge = [i["data"] for i in z.alle("items") if i["data"]["itemType"] == "attachment"]
+    vorhanden = {d.get("md5") for d in anhaenge if d.get("md5")}
 
     fehlt, schon, offen = [], [], []
     print(f"Prüfe {sum(len(a['dateien']) for a in auftraege)} Dateien ...")
@@ -397,6 +419,13 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
                 continue
         offen.append(a)
 
+    # Anhänge ohne Datei aus einem abgebrochenen Lauf: eigenständig, Titel eines offenen
+    # Auftrags, ohne Prüfsumme und in den letzten drei Tagen angelegt.
+    grenze_zeit = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    offene_titel = {a["titel"] for a in offen}
+    verwaist = [d for d in anhaenge if d.get("title") in offene_titel and not d.get("parentItem")
+                and not d.get("md5") and d.get("dateAdded", "") >= grenze_zeit]
+
     zaehler = Counter(z for a in offen for z in a["ziele"])
     groesse = sum(p.stat().st_size for a in offen for p in a["dateien"]) / 1e6
     print("Neue Anhänge je Sammlung:")
@@ -409,6 +438,10 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
         if len(a["dateien"]) > 1:
             print(f"  zusammengeführt: {a['titel']} aus {len(a['dateien'])} Kapiteln")
     print(f"Schon in Zotero oder im Protokoll: {len(schon)}")
+    if verwaist:
+        print(f"Anhänge ohne Datei aus einem abgebrochenen Lauf, werden vorher gelöscht: {len(verwaist)}")
+        for d in verwaist:
+            print(f"  {d['title']} ({d['key']})")
     if fehlt:
         print(f"Dateien nicht gefunden: {len(fehlt)}")
         for p in fehlt[:20]:
@@ -427,7 +460,10 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
         return
 
     z.anmelden()
+    for d in verwaist:
+        eintrag_loeschen(z, d["key"])
     ARBEIT.mkdir(parents=True, exist_ok=True)
+    fehlgeschlagen = []
     neu_protokoll = not PROTOKOLL.exists()
     PROTOKOLL.parent.mkdir(parents=True, exist_ok=True)
     with open(PROTOKOLL, "a", encoding="utf-8", newline="") as prot:
@@ -449,12 +485,24 @@ def befehl_importieren(z, tabelle, schreiben, grenze):
             if antwort.get("failed") or "0" not in antwort.get("success", {}):
                 sys.exit(f"Anlegen fehlgeschlagen bei {a['kennung']}: {antwort.get('failed')}")
             key = antwort["success"]["0"]
-            datei_hochladen(z, key, pfad, a["md5"])
+            fehler = anhang_mit_datei(z, key, pfad, a["md5"])
+            if fehler:
+                eintrag_loeschen(z, key)
+                mb = pfad.stat().st_size / 1e6
+                fehlgeschlagen.append((a, pfad, mb, fehler))
+                print(f"  nicht hochgeladen ({mb:.0f} MB): {pfad.name}: {fehler}")
+                continue
             prot.write(f"{a['kennung']}\t{a['md5']}\t{key}\t{'; '.join(sorted(a['ziele']))}\n")
             prot.flush()
             if nr % 25 == 0 or nr == len(offen):
                 print(f"  {nr} von {len(offen)}")
-    print(f"Importiert: {len(offen)} Anhänge. Protokoll: {PROTOKOLL}")
+    print(f"Importiert: {len(offen) - len(fehlgeschlagen)} Anhänge. Protokoll: {PROTOKOLL}")
+    if fehlgeschlagen:
+        with open(FEHLGESCHLAGEN, "w", encoding="utf-8") as f:
+            f.write("kennung\tMB\tziele\tpfad\tfehler\n")
+            for a, pfad, mb, fehler in fehlgeschlagen:
+                f.write(f"{a['kennung']}\t{mb:.1f}\t{'; '.join(sorted(a['ziele']))}\t{pfad}\t{fehler}\n")
+        print(f"Nicht hochgeladen: {len(fehlgeschlagen)}, Liste in {FEHLGESCHLAGEN}")
 
 
 def main():
