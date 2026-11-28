@@ -741,6 +741,79 @@ def befehl_importieren(z, tabelle, schreiben, grenze, verkleinern_ab=0, dpi=200,
         print(f"Nicht hochgeladen: {len(fehlgeschlagen)}, Liste in {FEHLGESCHLAGEN}")
 
 
+def kennungen(text):
+    """ISBN-13 (nur Ziffern) und DOIs (klein) aus einem Text."""
+    text = text or ""
+    isbn = {re.sub(r"\D", "", m) for m in re.findall(r"97[89](?:[-\s]?\d){10}", text)}
+    doi = {m.lower().rstrip(".") for m in re.findall(r"10\.\d{4,9}/[^\s\"<>]+", text)}
+    return isbn, doi
+
+
+def befehl_anhaengen(z, ordner, schreiben, aufraeumen):
+    dateien = sorted(p for p in ordner.iterdir() if p.is_file() and p.suffix.lower() in (".pdf", ".epub"))
+    eintraege = [i["data"] for i in z.alle("items/top") if i["data"]["itemType"] not in OHNE_EIGENEN_EINTRAG]
+    nach_isbn, nach_doi = {}, {}
+    for d in eintraege:
+        isbn, doi = kennungen(" ".join(str(d.get(f, "")) for f in ("ISBN", "DOI", "extra", "url")))
+        for k in isbn:
+            nach_isbn.setdefault(k, d)
+        for k in doi:
+            nach_doi.setdefault(k, d)
+    paare, ohne = [], []
+    for p in dateien:
+        name = p.stem.replace("_", "/", 1) if re.match(r"10\.\d{4,9}_", p.stem) else p.stem
+        isbn, doi = kennungen(name)
+        d = next((nach_isbn[k] for k in isbn if k in nach_isbn), None) or \
+            next((nach_doi[k] for k in doi if k in nach_doi), None)
+        if not d:
+            # Dateiname nur aus der ISBN, Eintrag mit DOI 10.1007/<ISBN>
+            d = next((v for k, v in nach_doi.items() for i in isbn if i in re.sub(r"\D", "", k)), None)
+        (paare if d else ohne).append((p, d))
+    print(f"Dateien in {ordner}: {len(dateien)}, mit passendem Eintrag in Zotero: {len(paare)}")
+    fertig = []
+    if paare and schreiben:
+        z.anmelden()
+    for p, d in paare:
+        kinder = z.anfrage("GET", f"{BIB}/items/{d['key']}/children")
+        hat_datei = any(k["data"].get("linkMode") == "imported_file" and
+                        k["data"].get("contentType") in ("application/pdf", "application/epub+zip") for k in kinder)
+        zeile = f"  {p.name[:45]:45} -> {(d.get('title') or '')[:60]}"
+        if hat_datei:
+            print(f"{zeile}  (hat schon eine Datei, ausgelassen)")
+            continue
+        if not schreiben:
+            print(zeile)
+            continue
+        eintrag = {"itemType": "attachment", "parentItem": d["key"], "linkMode": "imported_file",
+                   "title": "PDF" if p.suffix.lower() == ".pdf" else "EPUB",
+                   "contentType": INHALTSTYP.get(p.suffix.lower(), "application/octet-stream"),
+                   "charset": "", "filename": p.name, "tags": [], "relations": {}, "note": ""}
+        antwort = z.anfrage("POST", f"{BIB}/items", [eintrag])
+        key = antwort.get("success", {}).get("0")
+        fehler = anhang_mit_datei(z, key, p, pruefsumme(p), p.name) if key else str(antwort.get("failed"))
+        if fehler:
+            if key:
+                eintrag_loeschen(z, key, p.name)
+            print(f"{zeile}  FEHLER: {fehler}")
+            continue
+        fertig.append(p)
+        print(f"{zeile}  angehängt")
+    for p, _ in ohne:
+        print(f"  ohne passenden Eintrag: {p.name}")
+    if not schreiben:
+        print("Probelauf, nichts geändert. Mit --schreiben anhängen.")
+        return
+    print(f"Angehängt: {len(fertig)}")
+    if aufraeumen and fertig:
+        weg = 0
+        for p in fertig:
+            if shutil.which("gio") and subprocess.run(["gio", "trash", str(p)]).returncode == 0:
+                weg += 1
+            else:
+                print(f"  nicht in den Papierkorb gelegt: {p.name}")
+        print(f"{weg} angehängte Dateien aus {ordner} in den Papierkorb gelegt.")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -752,6 +825,10 @@ def main():
     u.add_argument("--ausfuehrlich", action="store_true", help="jede Änderung einzeln zeigen")
     a = unter.add_parser("aufraeumen", help="Sammlungen löschen, die nicht im Plan stehen")
     a.add_argument("--schreiben", action="store_true")
+    h = unter.add_parser("anhaengen", help="PDFs aus einem Ordner per ISBN oder DOI an vorhandene Einträge hängen")
+    h.add_argument("--ordner", type=Path, default=Path.home() / "Downloads")
+    h.add_argument("--schreiben", action="store_true")
+    h.add_argument("--aufraeumen", action="store_true", help="angehängte Dateien danach in den Papierkorb")
     i = unter.add_parser("importieren", help="Dateien nach der Einteilungstabelle als Anhänge importieren")
     i.add_argument("--tabelle", type=Path, default=TABELLE, help=f"Einteilung (Standard: {TABELLE})")
     i.add_argument("--schreiben", action="store_true")
@@ -776,6 +853,8 @@ def main():
         befehl_umsortieren(z, plan, args.schreiben, args.ausfuehrlich)
     elif args.befehl == "aufraeumen":
         befehl_aufraeumen(z, plan, args.schreiben)
+    elif args.befehl == "anhaengen":
+        befehl_anhaengen(z, args.ordner, args.schreiben, args.aufraeumen)
     elif args.befehl == "importieren":
         befehl_importieren(z, args.tabelle, args.schreiben, args.grenze, args.verkleinern_ab, args.dpi,
                            args.hoechstens)
