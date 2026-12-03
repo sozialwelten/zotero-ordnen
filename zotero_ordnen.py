@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
-Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren und PDFs aufbereiten.
+Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren, PDFs aufbereiten
+und Literaturlisten gegen einen Bibliothekskatalog im K10plus prüfen.
 
 Arbeitet über die lokale Schnittstelle von Zotero 10 (http://localhost:23119/api/).
 Zotero muss laufen, und unter Einstellungen > Erweitert muss der Zugriff
@@ -10,6 +11,7 @@ was er tun würde.
 import argparse
 import csv
 import hashlib
+import html
 import json
 import os
 import re
@@ -17,9 +19,11 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -35,6 +39,10 @@ ZUSTAND = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"
 TABELLE = ZUSTAND / "zotero_einteilung_vorschlag.tsv"
 PROTOKOLL = ZUSTAND / "import_protokoll.tsv"
 FEHLGESCHLAGEN = ZUSTAND / "import_fehlgeschlagen.tsv"
+KANDIDATEN = ZUSTAND / "literatur_kandidaten.tsv"
+KATALOGSEITE = ZUSTAND / "literatur_katalog.html"
+SRU = "https://sru.k10plus.de/"
+MARC = {"zs": "http://www.loc.gov/zing/srw/", "m": "http://www.loc.gov/MARC21/slim"}
 ARBEIT = Path("/tmp/zotero-ordnen")
 KLEIN = ARBEIT / "klein"
 DATENORDNER = Path.home() / "Zotero"
@@ -838,6 +846,155 @@ def befehl_eingang(z, plan, schreiben):
     print(f"Nach „{ziel}“ gelegt: {len(lose)}")
 
 
+def _ascii(text):
+    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9 ]", " ", text)
+
+
+def _marc_felder(rec, tag):
+    return rec.findall(f"m:datafield[@tag='{tag}']", MARC)
+
+
+def _marc_sub(feld, code):
+    return " ".join((s.text or "").strip() for s in feld.findall(f"m:subfield[@code='{code}']", MARC))
+
+
+def _marc_kontroll(rec, tag):
+    f = rec.find(f"m:controlfield[@tag='{tag}']", MARC)
+    return (f.text or "") if f is not None else ""
+
+
+def _marc_datensatz(rec):
+    titel = " ".join(_marc_sub(f, "a").strip(" /:") +
+                     (" : " + _marc_sub(f, "b").strip(" /:") if _marc_sub(f, "b") else "")
+                     for f in _marc_felder(rec, "245"))
+    titel = re.sub(r"\s+", " ", titel).strip(" /:")
+    personen = " ".join(_marc_sub(f, "a") for t in ("100", "700", "110") for f in _marc_felder(rec, t))
+    verlag = " ".join(_marc_sub(f, "b") for t in ("264", "260") for f in _marc_felder(rec, t)).strip(" ,:")
+    jahr = ""
+    for t in ("264", "260"):
+        for f in _marc_felder(rec, t):
+            m = re.search(r"\d{4}", _marc_sub(f, "c"))
+            if m and not jahr:
+                jahr = m.group(0)
+    if not jahr:
+        jahr = _marc_kontroll(rec, "008")[7:11]
+    online = _marc_kontroll(rec, "007").startswith("cr") or any(
+        "online" in _marc_sub(f, "a").lower() for f in _marc_felder(rec, "338"))
+    alles = " ".join((s.text or "") for s in rec.iter(f"{{{MARC['m']}}}subfield"))
+    vor_ort = bool(re.search(r"lesesaal|einzelplatz|vor ort", alles, re.I))
+    urls = [_marc_sub(f, "u") for f in _marc_felder(rec, "856") if _marc_sub(f, "u")]
+    volltext = next((u for f in _marc_felder(rec, "856") for u in [_marc_sub(f, "u")]
+                     if u and not re.search(r"inhaltsverzeichnis|toc|cover|klappentext",
+                                            _marc_sub(f, "3") + u, re.I)), "")
+    return {"ppn": _marc_kontroll(rec, "001"), "titel": titel, "personen": personen, "verlag": verlag,
+            "jahr": jahr, "online": online, "vor_ort": vor_ort, "url": volltext or (urls[0] if urls else "")}
+
+
+def _sru_suche(datenbank, suche):
+    q = urllib.parse.urlencode({"version": "1.1", "operation": "searchRetrieve", "maximumRecords": "15",
+                                "recordSchema": "marcxml", "query": f'pica.all="{suche}"'})
+    with urllib.request.urlopen(f"{SRU}{datenbank}?{q}", timeout=60) as r:
+        wurzel = ET.fromstring(r.read())
+    return [_marc_datensatz(rec) for rec in wurzel.iter(f"{{{MARC['m']}}}record")]
+
+
+def _passt(d, k):
+    nachname = _ascii(k["autor"].split(",")[0]).split()
+    wort = [w for w in _ascii(k["titel"]).split() if len(w) > 3][:2]
+    return (not nachname or nachname[-1] in _ascii(d["personen"] + " " + d["titel"])) and \
+        all(w in _ascii(d["titel"]) for w in wort)
+
+
+def _in_zotero(z, k):
+    """Titel eines passenden Eintrags, "" wenn keiner passt, None wenn Zotero nicht antwortet."""
+    nachname = k["autor"].split(",")[0].strip()
+    try:
+        daten = z.anfrage("GET", f"{BIB}/items/top?limit=100&q=" + urllib.parse.quote(nachname))
+    except SystemExit:
+        return None
+    wort = [w for w in _ascii(k["titel"]).split() if len(w) > 3][:2]
+    for i in daten or []:
+        t = _ascii(i["data"].get("title", ""))
+        if wort and all(w in t for w in wort):
+            return i["data"].get("title", "")
+    return ""
+
+
+def befehl_katalog(z, plan, tabelle, ausgabe, datenbank, link):
+    einstellung = plan.get("katalog", {})
+    datenbank = datenbank or einstellung.get("datenbank")
+    link = link or einstellung.get("link", "")
+    if not datenbank:
+        sys.exit("Keine Katalogdatenbank angegeben. Mit --datenbank oder im Plan unter [katalog] "
+                 "datenbank = \"opac-de-18\" festlegen, siehe README.")
+    if not tabelle.exists():
+        sys.exit(f"Kandidatenliste nicht gefunden: {tabelle}")
+    with open(tabelle, encoding="utf-8") as f:
+        kandidaten = list(csv.DictReader(f, delimiter="\t"))
+    fehlt = {"bereich", "autor", "titel", "suche", "warum"} - set(kandidaten[0] if kandidaten else [])
+    if fehlt:
+        sys.exit(f"In {tabelle} fehlen die Spalten: {', '.join(sorted(fehlt))}")
+    reihenfolge = {"E-Book": 0, "E-Book, nur vor Ort": 1, "nur gedruckt": 2, "nicht gefunden": 3}
+    ergebnisse, zotero_still = [], False
+    for nr, k in enumerate(kandidaten, 1):
+        try:
+            treffer = [d for d in _sru_suche(datenbank, k["suche"]) if _passt(d, k)]
+        except Exception as e:
+            treffer, k["fehler"] = [], str(e)
+        treffer.sort(key=lambda d: (not d["online"], d["vor_ort"], -int(d["jahr"] or 0)))
+        if any(d["online"] and not d["vor_ort"] for d in treffer):
+            status = "E-Book"
+        elif any(d["online"] for d in treffer):
+            status = "E-Book, nur vor Ort"
+        elif treffer:
+            status = "nur gedruckt"
+        else:
+            status = "nicht gefunden"
+        vorhanden = _in_zotero(z, k)
+        zotero_still = zotero_still or vorhanden is None
+        ergebnisse.append((k, status, treffer[:4], vorhanden))
+        print(f"{nr:3}/{len(kandidaten)}  {status:20} {'[in Zotero] ' if vorhanden else ''}"
+              f"{k['autor'].split(',')[0]}: {k['titel']}", flush=True)
+        time.sleep(1)
+    if zotero_still:
+        print("Hinweis: Zotero hat nicht geantwortet, der Abgleich mit der Bibliothek fehlt teilweise.")
+
+    def katalogeintrag(d):
+        name = html.escape(d["titel"][:90])
+        return f"<a href='{html.escape(link)}{d['ppn']}'>{name}</a>" if link else f"{name} (PPN {d['ppn']})"
+
+    teile = ["<!DOCTYPE html><meta charset='utf-8'>",
+             f"<title>Katalogprüfung {html.escape(datenbank)}</title>",
+             "<style>body{font-family:sans-serif;max-width:1100px;margin:2em auto;line-height:1.4}"
+             "td,th{border-bottom:1px solid #ccc;padding:.4em;vertical-align:top;text-align:left}"
+             "table{border-collapse:collapse;width:100%}.E{color:#060;font-weight:bold}.z{color:#666}</style>",
+             f"<p>Stand {time.strftime('%d.%m.%Y %H:%M')}. Quelle: K10plus-SRU, Datenbank "
+             f"{html.escape(datenbank)}. „E-Book“ heißt: Online-Ausgabe im Katalog, ohne Hinweis auf "
+             "Nutzung nur vor Ort.</p>"]
+    for bereich in dict.fromkeys(k["bereich"] for k in kandidaten):
+        teile.append(f"<h2>{html.escape(bereich)}</h2><table>"
+                     "<tr><th>Status</th><th>Werk</th><th>Treffer im Katalog</th></tr>")
+        for k, status, treffer, vorhanden in sorted((e for e in ergebnisse if e[0]["bereich"] == bereich),
+                                                    key=lambda e: reihenfolge[e[1]]):
+            links = "<br>".join(
+                f"{katalogeintrag(d)} ({html.escape(d['verlag'][:40])} {d['jahr']}"
+                f"{', online' if d['online'] else ''}{', nur vor Ort' if d['vor_ort'] else ''})"
+                + (f" <a href='{html.escape(d['url'])}'>Volltext</a>" if d["online"] and d["url"] else "")
+                for d in treffer) or html.escape(k.get("fehler", ""))
+            werk = (f"{html.escape(k['autor'])}: <b>{html.escape(k['titel'])}</b>"
+                    f"<br><small>{html.escape(k['warum'])}</small>"
+                    + (f"<br><span class='z'>schon in Zotero: {html.escape(vorhanden)}</span>" if vorhanden else ""))
+            teile.append(f"<tr><td class='{'E' if status == 'E-Book' else ''}'>{status}</td>"
+                         f"<td>{werk}</td><td>{links}</td></tr>")
+        teile.append("</table>")
+    ausgabe.parent.mkdir(parents=True, exist_ok=True)
+    ausgabe.write_text("\n".join(teile), encoding="utf-8")
+    zahl = {s: sum(1 for e in ergebnisse if e[1] == s) for s in reihenfolge}
+    print("Zusammen: " + ", ".join(f"{s} {n}" for s, n in zahl.items()))
+    print(f"Ergebnis: {ausgabe}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -870,6 +1027,11 @@ def main():
     v.add_argument("--ohne-texterkennung", action="store_true", help="nur verkleinern")
     v.add_argument("--probe", type=int, default=0, metavar="N", help="die ersten N nur zur Ansicht rechnen")
     v.add_argument("--schreiben", action="store_true")
+    k = unter.add_parser("katalog", help="Literaturliste gegen einen Bibliothekskatalog im K10plus prüfen")
+    k.add_argument("--tabelle", type=Path, default=KANDIDATEN, help=f"Kandidaten (Standard: {KANDIDATEN})")
+    k.add_argument("--ausgabe", type=Path, default=KATALOGSEITE, help=f"HTML-Seite (Standard: {KATALOGSEITE})")
+    k.add_argument("--datenbank", help="SRU-Datenbank im K10plus, etwa opac-de-18 (sonst aus dem Plan)")
+    k.add_argument("--link", help="Anfang der Links zu Katalogeinträgen, die PPN wird angehängt (sonst aus dem Plan)")
     args = parser.parse_args()
     plan = plan_laden(args.plan)
     z = Zotero()
@@ -888,6 +1050,8 @@ def main():
                            args.hoechstens)
     elif args.befehl == "aufbereiten":
         befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben)
+    elif args.befehl == "katalog":
+        befehl_katalog(z, plan, args.tabelle, args.ausgabe, args.datenbank, args.link)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen versieht Scans mit einer Textschicht und verkleinert große PDF-Anhänge. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge und prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 ## Voraussetzungen
 
@@ -23,6 +23,7 @@ python3 zotero_ordnen.py eingang [--schreiben]
 python3 zotero_ordnen.py anhaengen [--ordner DIR] [--schreiben] [--aufraeumen]
 python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--probe N]
 python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung]
+python3 zotero_ordnen.py katalog [--tabelle DATEI] [--ausgabe DATEI] [--datenbank NAME] [--link URL]
 ```
 
 Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
@@ -55,6 +56,22 @@ Ohne weitere Angabe listet der Befehl nur, was er tun würde. `--probe N` rechne
 
 Gebraucht werden `gs` (ghostscript), `pdfinfo` und `pdftotext` (poppler-utils) sowie für die Texterkennung `ocrmypdf` mit den Sprachdaten `tesseract-ocr-deu`.
 
+## Katalog
+
+`katalog` prüft eine Liste gesuchter Bücher gegen den Katalog einer Bibliothek im K10plus, dem gemeinsamen Verbundkatalog von GBV und SWB, und gleicht sie mit der Bibliothek in Zotero ab. Es lädt nichts herunter und ändert nichts in Zotero. Ergebnis ist eine HTML-Seite (Standard `~/.local/state/zotero-aufraeumen/literatur_katalog.html`) mit einem Abschnitt je Bereich. Je Werk stehen dort der Status „E-Book“, „E-Book, nur vor Ort“, „nur gedruckt“ oder „nicht gefunden“, bis zu vier Treffer aus dem Katalog mit Verlag und Jahr, bei E-Books ein Link zum Volltext und ein Hinweis, wenn ein passender Eintrag schon in Zotero liegt. „Nur vor Ort“ erkennt das Programm an Wörtern wie „Lesesaal“, „Einzelplatz“ oder „vor Ort“ im Datensatz.
+
+Die Liste ist eine Tabelle mit Tabulatoren (Standard `~/.local/state/zotero-aufraeumen/literatur_kandidaten.tsv`) und den Spalten `bereich`, `autor` (Nachname, Vorname), `titel`, `suche` (Suchbegriffe für den Katalog) und `warum` (eine Bemerkung, die auf der Seite erscheint). Ein Katalogtreffer zählt, wenn der Nachname unter den Personen oder im Titel vorkommt und die ersten beiden Wörter des gesuchten Titels mit mehr als drei Buchstaben im Katalogtitel stehen. Zwischen zwei Anfragen wartet das Programm eine Sekunde. Gefragt wird die SRU-Schnittstelle unter `https://sru.k10plus.de/` im Format MARCXML.
+
+Die Datenbank einer Bibliothek heißt dort in der Regel `opac-` mit der ISIL der Bibliothek in Kleinbuchstaben, etwa `opac-de-18` für die Staats- und Universitätsbibliothek Hamburg. Sie steht entweder beim Aufruf mit `--datenbank` oder im Plan:
+
+```toml
+[katalog]
+datenbank = "opac-de-18"
+link = "https://katalogplus.sub.uni-hamburg.de/vufind/Record/"
+```
+
+`link` ist der Anfang der Adresse eines Katalogeintrags, an den das Programm die PPN hängt. Ohne `link` zeigt die Seite die PPN ohne Link. Läuft Zotero nicht, prüft das Programm trotzdem den Katalog und meldet am Ende, dass der Abgleich mit Zotero fehlt.
+
 ## Plan
 
 Standardort ist `~/.config/zotero-ordnen/plan.toml`, ein anderer Ort geht mit `--plan`. Sammlungen werden als Pfad mit `/` angegeben. Namen dürfen deshalb keinen Schrägstrich enthalten.
@@ -76,11 +93,25 @@ titel = "Politik der Gabe: Für ein Anderes Zusammenleben"
 ziel = ["50 Projekte/Gabe und Fediverse", "01 Soziologie/Soziologische Theorie"]
 ```
 
+Einzelne Werte wie `eingang = "…"` stehen am Anfang der Datei, vor der ersten Tabelle in eckigen Klammern. Sonst ordnet TOML sie dieser Tabelle zu. Tabellen wie `[katalog]` dürfen am Ende stehen.
+
 Unter `umsortieren` steht für jede alte Sammlung, wohin ihre Einträge kommen. Ein Eintrag aus mehreren alten Sammlungen bekommt die Ziele aller dieser Sammlungen. Eine Einzelregel unter `einzeln` ersetzt diese Ziele für einen bestimmten Eintrag. Verglichen wird über den Titel, wobei HTML-Auszeichnung, Satzzeichen, Leerzeichen sowie Groß- und Kleinschreibung keine Rolle spielen. Einzelregeln, zu denen sich kein Eintrag findet, meldet der Probelauf.
+
+## Einrichtung von Zotero
+
+Das Programm setzt keine bestimmte Einrichtung voraus. Entstanden ist es für den folgenden Aufbau, der sich bewährt hat.
+
+Der Datenordner von Zotero (Standard `~/Zotero`) liegt außerhalb jedes Ordners, den ein Cloud-Client synchronisiert. `zotero.sqlite` ist eine SQLite-Datenbank, und eine Datenbank, die ein anderes Programm im laufenden Betrieb kopiert, kann beschädigt werden.
+
+Zotero synchronisiert auf zwei getrennten Wegen. Einträge, Sammlungen, Notizen und Tags laufen über ein Konto bei zotero.org, dafür gibt es keine Speichergrenze. Die Dateien von „Meine Bibliothek“ können statt im Speicher von zotero.org per WebDAV auf einem eigenen Server liegen, etwa in einer Nextcloud unter `https://SERVER/remote.php/dav/files/BENUTZER/Zotero`. Zotero legt darin einen Unterordner `zotero` an und speichert jeden Anhang als ZIP-Datei mit einer `.prop`-Datei daneben. Dieser Ordner ist nur für Zotero da und wird im Nextcloud-Client von der Synchronisierung ausgenommen. Für WebDAV empfiehlt sich ein eigenes App-Passwort, das sich einzeln widerrufen lässt. Gruppenbibliotheken können kein WebDAV nutzen, ihre Dateien zählen gegen den Speicher bei zotero.org der Person, der die Gruppe gehört.
+
+Einstellungen und Plugins synchronisiert Zotero nicht, sie werden auf jedem Rechner von Hand gesetzt. Für eine Bibliothek mit wenigen, selbst vergebenen Tags werden die automatischen Tags abgeschaltet: unter Einstellungen, Allgemein, Verschiedenes „Automatisch Tags aus Schlüsselwörtern und Schlagwörtern erstellen“, unter Allgemein, Gruppen das Mitnehmen von Tags beim Kopieren zwischen Bibliotheken und in der Tag-Auswahl „Automatische Tags anzeigen“.
+
+Neue Literatur aus einer Bibliothek kommt so herein: Den Eintrag legt der Zotero Connector im Browser an, das PDF wird heruntergeladen, danach hängt `anhaengen --schreiben --aufraeumen` es per ISBN oder DOI an, und `eingang --schreiben` legt alles ohne Sammlung in die Eingangssammlung.
 
 ## Grenzen
 
-Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht.
+Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht, mit einer Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat. `aufraeumen` löscht Sammlungen, nie die Einträge darin.
 
 ## Lizenz
 
