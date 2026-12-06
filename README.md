@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge und prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge, prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus und gleicht Ordner gegen die Bibliothek ab, damit Dateien, die schon in Zotero liegen, gelöscht werden können. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 ## Voraussetzungen
 
@@ -24,6 +24,7 @@ python3 zotero_ordnen.py anhaengen [--ordner DIR] [--schreiben] [--aufraeumen]
 python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--probe N]
 python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung]
 python3 zotero_ordnen.py katalog [--tabelle DATEI] [--ausgabe DATEI] [--datenbank NAME] [--link URL]
+python3 zotero_ordnen.py abgleich ORDNER ... [--flach ORDNER] [--bericht DATEI] [--loeschen]
 ```
 
 Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
@@ -97,6 +98,16 @@ Einzelne Werte wie `eingang = "…"` stehen am Anfang der Datei, vor der ersten 
 
 Unter `umsortieren` steht für jede alte Sammlung, wohin ihre Einträge kommen. Ein Eintrag aus mehreren alten Sammlungen bekommt die Ziele aller dieser Sammlungen. Eine Einzelregel unter `einzeln` ersetzt diese Ziele für einen bestimmten Eintrag. Verglichen wird über den Titel, wobei HTML-Auszeichnung, Satzzeichen, Leerzeichen sowie Groß- und Kleinschreibung keine Rolle spielen. Einzelregeln, zu denen sich kein Eintrag findet, meldet der Probelauf.
 
+## Abgleich
+
+`abgleich` prüft für jede Datei in den angegebenen Ordnern samt Unterordnern, ob sie schon in Zotero liegt. Mit `--flach ORDNER` zählen von einem Ordner nur die Dateien direkt darin, nicht die in Unterordnern. Die Option lässt sich mehrfach angeben. Gedacht ist der Befehl für den Schluss eines Imports, wenn die alten Literaturordner aufgelöst werden sollen.
+
+Eine Datei gilt als vorhanden, wenn ihr Pfad in `import_protokoll.tsv` steht und der Anhang mit diesem Schlüssel noch lebt. Lebend heißt: Der Anhang hat eine Datei im Speicherordner, und weder er noch sein Eintrag liegt im Papierkorb von Zotero. So zählen auch Dateien, die `aufbereiten` inzwischen ersetzt hat und die deshalb eine andere Prüfsumme haben als ihre Quelle. Steht der Pfad nicht im Protokoll, vergleicht das Programm die MD5-Prüfsumme mit den Quellen im Protokoll und mit allen Dateien im Speicherordner von Zotero. So werden Dubletten und angehängte Dateien erkannt. Was nur zu Anhängen im Papierkorb passt, steht als „nur im Papierkorb von Zotero“ im Bericht, alles andere als „nicht in Zotero“.
+
+Welche Anhänge leben, liest das Programm schreibgeschützt aus `zotero.sqlite` im Datenordner (`immutable=1`). Das geht auch bei laufendem Zotero und braucht die lokale Schnittstelle nicht. Änderungen der letzten Minuten können dabei fehlen, solange Zotero sie noch nicht in die Datenbank geschrieben hat.
+
+Der Befehl gibt eine Übersicht je Ordner und Kategorie aus und schreibt alle Dateien mit Kategorie und Schlüssel nach `~/.local/state/zotero-aufraeumen/abgleich_bericht.tsv` (`--bericht`). Ohne `--loeschen` ändert er nichts. Mit `--loeschen` gleicht er neu ab und löscht nur die Dateien der Kategorien „in Zotero“, danach die leer gewordenen Unterordner. Die Ordner selbst bleiben stehen. Jede gelöschte Datei kommt mit Zeit, Kategorie und Schlüssel nach `~/.local/state/zotero-aufraeumen/abgleich_geloescht.tsv`. Liegen die Ordner in einem Cloud-Ordner wie Nextcloud, landen gelöschte Dateien dort im Papierkorb des Servers.
+
 ## Einrichtung von Zotero
 
 Das Programm setzt keine bestimmte Einrichtung voraus. Entstanden ist es für den folgenden Aufbau, der sich bewährt hat.
@@ -111,7 +122,7 @@ Neue Literatur aus einer Bibliothek kommt so herein: Den Eintrag legt der Zotero
 
 ## Grenzen
 
-Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht, mit einer Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat. `aufraeumen` löscht Sammlungen, nie die Einträge darin.
+Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht, mit einer Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat. `aufraeumen` löscht Sammlungen, nie die Einträge darin. `abgleich --loeschen` löscht Dateien außerhalb von Zotero, nie etwas in der Bibliothek.
 
 ## Lizenz
 

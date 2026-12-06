@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
-Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren, PDFs aufbereiten
-und Literaturlisten gegen einen Bibliothekskatalog im K10plus prüfen.
+Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren, PDFs aufbereiten,
+Literaturlisten gegen einen Bibliothekskatalog im K10plus prüfen und Ordner gegen die
+Bibliothek abgleichen.
 
 Arbeitet über die lokale Schnittstelle von Zotero 10 (http://localhost:23119/api/).
 Zotero muss laufen, und unter Einstellungen > Erweitert muss der Zugriff
@@ -16,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tomllib
@@ -41,6 +43,8 @@ PROTOKOLL = ZUSTAND / "import_protokoll.tsv"
 FEHLGESCHLAGEN = ZUSTAND / "import_fehlgeschlagen.tsv"
 KANDIDATEN = ZUSTAND / "literatur_kandidaten.tsv"
 KATALOGSEITE = ZUSTAND / "literatur_katalog.html"
+ABGLEICH_BERICHT = ZUSTAND / "abgleich_bericht.tsv"
+ABGLEICH_GELOESCHT = ZUSTAND / "abgleich_geloescht.tsv"
 SRU = "https://sru.k10plus.de/"
 MARC = {"zs": "http://www.loc.gov/zing/srw/", "m": "http://www.loc.gov/MARC21/slim"}
 ARBEIT = Path("/tmp/zotero-ordnen")
@@ -995,6 +999,121 @@ def befehl_katalog(z, plan, tabelle, ausgabe, datenbank, link):
     print(f"Ergebnis: {ausgabe}")
 
 
+def zotero_anhaenge_lebend():
+    """Liest die Anhänge schreibgeschützt aus zotero.sqlite, auch bei laufendem Zotero.
+    Ergebnis: Schlüssel -> True, wenn der Anhang eine Datei hat und weder er noch sein
+    Eintrag im Papierkorb liegt."""
+    db_pfad = DATENORDNER / "zotero.sqlite"
+    if not db_pfad.exists():
+        sys.exit(f"Zotero-Datenbank nicht gefunden: {db_pfad}")
+    wal = DATENORDNER / "zotero.sqlite-wal"
+    if wal.exists() and wal.stat().st_size:
+        print("Hinweis: zotero.sqlite-wal ist nicht leer, ganz frische Änderungen fehlen eventuell.")
+    db = sqlite3.connect(f"file:{db_pfad}?immutable=1", uri=True)
+    papierkorb = {r[0] for r in db.execute("SELECT itemID FROM deletedItems")}
+    lebt = {}
+    for iid, key, eltern in db.execute(
+            "SELECT i.itemID, i.key, a.parentItemID FROM items i JOIN itemAttachments a USING(itemID)"):
+        ordner = DATENORDNER / "storage" / key
+        hat_datei = ordner.is_dir() and any(f.is_file() and not f.name.startswith(".") for f in ordner.iterdir())
+        lebt[key] = hat_datei and iid not in papierkorb and eltern not in papierkorb
+    db.close()
+    return lebt
+
+
+def befehl_abgleich(ordner, flach, loeschen, bericht):
+    """Gleicht Dateien in Ordnern gegen die Zotero-Bibliothek ab."""
+    wurzeln = [(o.expanduser().resolve(), True) for o in ordner] + [(o.expanduser().resolve(), False) for o in flach]
+    for w, _ in wurzeln:
+        if not w.is_dir():
+            sys.exit(f"Ordner nicht gefunden: {w}")
+    lebt = zotero_anhaenge_lebend()
+
+    import_pfad, import_md5 = {}, defaultdict(list)
+    if PROTOKOLL.exists():
+        with open(PROTOKOLL, encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                k = r["kennung"]
+                if k.endswith("/*"):
+                    for p in quelle(k[:-2]).glob("*"):
+                        import_pfad[str(p.resolve())] = r["schluessel"]
+                else:
+                    import_pfad[str(quelle(k).resolve())] = r["schluessel"]
+                import_md5[r["md5"]].append(r["schluessel"])
+
+    dateien = []
+    for w, rekursiv in wurzeln:
+        treffer = w.rglob("*") if rekursiv else w.iterdir()
+        dateien += [(w, p) for p in treffer if p.is_file()]
+    print(f"Prüfe {len(dateien)} Dateien in {len(wurzeln)} Ordnern ...", flush=True)
+
+    ergebnis, offen = [], []
+    for w, p in dateien:
+        k = import_pfad.get(str(p))
+        if k and lebt.get(k):
+            ergebnis.append((w, p, "in Zotero (Import)", k))
+        else:
+            offen.append((w, p, k))
+    groessen = {p.stat().st_size for _, p, _ in offen}
+    speicher = defaultdict(list)
+    if offen and (DATENORDNER / "storage").is_dir():
+        for d in (DATENORDNER / "storage").iterdir():
+            if d.is_dir():
+                for f in d.iterdir():
+                    if f.is_file() and not f.name.startswith(".") and f.stat().st_size in groessen:
+                        speicher[pruefsumme(f)].append(d.name)
+    for w, p, k in offen:
+        m = pruefsumme(p)
+        quelle_lebt = [x for x in import_md5.get(m, []) if lebt.get(x)]
+        datei_lebt = [x for x in speicher.get(m, []) if lebt.get(x)]
+        if quelle_lebt:
+            ergebnis.append((w, p, "in Zotero (gleiche Quelle)", quelle_lebt[0]))
+        elif datei_lebt:
+            ergebnis.append((w, p, "in Zotero (gleiche Datei)", datei_lebt[0]))
+        elif (k and k in lebt) or import_md5.get(m) or speicher.get(m):
+            ergebnis.append((w, p, "nur im Papierkorb von Zotero", k or ""))
+        else:
+            ergebnis.append((w, p, "nicht in Zotero", ""))
+
+    summe = defaultdict(lambda: [0, 0])
+    for w, p, kat, _ in ergebnis:
+        summe[(str(w), kat)][0] += 1
+        summe[(str(w), kat)][1] += p.stat().st_size
+    print(f"\n{'Anzahl':>6} {'MB':>9}  Kategorie, Ordner")
+    for (w, kat), (n, b) in sorted(summe.items()):
+        print(f"{n:6} {b / 1e6:9.1f}  {kat:28} {w}")
+    weg = [e for e in ergebnis if e[2].startswith("in Zotero")]
+    print(f"\nIn Zotero, löschbar: {len(weg)} Dateien, {sum(p.stat().st_size for _, p, _, _ in weg) / 1e6:.0f} MB")
+    print(f"Zur Durchsicht: {len(ergebnis) - len(weg)} Dateien")
+
+    bericht.parent.mkdir(parents=True, exist_ok=True)
+    with open(bericht, "w", encoding="utf-8") as f:
+        f.write("ordner\tdatei\tkategorie\tschluessel\tMB\n")
+        for w, p, kat, k in sorted(ergebnis, key=lambda e: (e[2], str(e[1]))):
+            f.write(f"{w}\t{p}\t{kat}\t{k}\t{p.stat().st_size / 1e6:.1f}\n")
+    print(f"Bericht: {bericht}")
+
+    if not loeschen:
+        print("Probelauf, nichts gelöscht. Zum Löschen mit --loeschen aufrufen.")
+        return
+    neu_protokoll = not ABGLEICH_GELOESCHT.exists()
+    jetzt = datetime.now().strftime("%Y-%m-%d %H:%M")
+    with open(ABGLEICH_GELOESCHT, "a", encoding="utf-8") as log:
+        if neu_protokoll:
+            log.write("zeit\tdatei\tkategorie\tschluessel\n")
+        for w, p, kat, k in weg:
+            p.unlink()
+            log.write(f"{jetzt}\t{p}\t{kat}\t{k}\n")
+    leer = 0
+    for w, rekursiv in wurzeln:
+        if rekursiv:
+            for d in sorted((d for d in w.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
+                if not any(d.iterdir()):
+                    d.rmdir()
+                    leer += 1
+    print(f"Gelöscht: {len(weg)} Dateien, {leer} leere Unterordner. Protokoll: {ABGLEICH_GELOESCHT}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -1032,7 +1151,18 @@ def main():
     k.add_argument("--ausgabe", type=Path, default=KATALOGSEITE, help=f"HTML-Seite (Standard: {KATALOGSEITE})")
     k.add_argument("--datenbank", help="SRU-Datenbank im K10plus, etwa opac-de-18 (sonst aus dem Plan)")
     k.add_argument("--link", help="Anfang der Links zu Katalogeinträgen, die PPN wird angehängt (sonst aus dem Plan)")
+    g = unter.add_parser("abgleich", help="Ordner gegen die Bibliothek abgleichen, Dateien in Zotero löschen")
+    g.add_argument("ordner", type=Path, nargs="*", help="Ordner, die samt Unterordnern geprüft werden")
+    g.add_argument("--flach", type=Path, action="append", default=[], metavar="ORDNER",
+                   help="Ordner, von dem nur die Dateien direkt darin geprüft werden (mehrfach möglich)")
+    g.add_argument("--bericht", type=Path, default=ABGLEICH_BERICHT, help=f"Bericht (Standard: {ABGLEICH_BERICHT})")
+    g.add_argument("--loeschen", action="store_true", help="Dateien löschen, die nachweislich in Zotero liegen")
     args = parser.parse_args()
+    if args.befehl == "abgleich":
+        if not args.ordner and not args.flach:
+            parser.error("abgleich braucht mindestens einen Ordner")
+        befehl_abgleich(args.ordner, args.flach, args.loeschen, args.bericht)
+        return
     plan = plan_laden(args.plan)
     z = Zotero()
     if args.befehl == "sammlungen":
