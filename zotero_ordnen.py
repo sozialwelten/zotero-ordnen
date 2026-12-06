@@ -469,6 +469,7 @@ def speicherdatei(key, data):
 
 
 AUFBEREITET = ZUSTAND / "aufbereitet.tsv"
+VERWORFEN = ZUSTAND / "aufbereiten_verworfen.tsv"
 
 
 def hat_text(pfad, seiten=6, mindestens=300):
@@ -480,22 +481,122 @@ def hat_text(pfad, seiten=6, mindestens=300):
     return len(re.sub(r"\s", "", t)) >= mindestens
 
 
-def pdf_texterkennung(quelle, ziel):
-    """Legt mit ocrmypdf eine Textschicht an. Gibt (angenommen, Grund) zurück."""
+def _ocrmypdf(quelle, ziel, sprachen):
+    """Ein Lauf von ocrmypdf. Gibt None oder die letzte Fehlerzeile zurück."""
+    tmp = ziel.with_suffix(".teil")
+    lauf = subprocess.run(["ocrmypdf", "-q", "-l", sprachen, "--skip-text", "--output-type", "pdf",
+                           "--optimize", "1", str(quelle), str(tmp)], capture_output=True, text=True)
+    if lauf.returncode != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        zeilen = lauf.stderr.strip().splitlines() or ["?"]
+        art = next((z for z in reversed(zeilen) if "Error" in z), zeilen[-1])
+        return art[:120]
+    tmp.rename(ziel)
+    return None
+
+
+def _entschluesseln(quelle, ziel):
+    """Entfernt mit qpdf eine Verschlüsselung ohne Benutzerpasswort."""
+    if not shutil.which("qpdf"):
+        return "qpdf fehlt"
+    lauf = subprocess.run(["qpdf", "--decrypt", str(quelle), str(ziel)], capture_output=True, text=True)
+    # qpdf meldet mit 3 nur Warnungen, die Datei ist dann trotzdem brauchbar
+    if lauf.returncode not in (0, 3) or not ziel.exists():
+        ziel.unlink(missing_ok=True)
+        return "qpdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
+    return None
+
+
+def _neu_rastern(quelle, ziel, dpi):
+    """Rechnet jede Seite mit pdftoppm als Graustufen-JPEG neu und setzt sie mit img2pdf
+    wieder zusammen. Hilft bei Bildformaten und beschädigten Streams, an denen ocrmypdf scheitert."""
+    if not (shutil.which("pdftoppm") and shutil.which("img2pdf")):
+        return "pdftoppm oder img2pdf fehlt"
+    ordner = ziel.with_suffix(".seiten")
+    shutil.rmtree(ordner, ignore_errors=True)
+    ordner.mkdir(parents=True)
+    try:
+        lauf = subprocess.run(["pdftoppm", "-r", str(dpi), "-gray", "-jpeg", "-jpegopt", "quality=80",
+                               str(quelle), str(ordner / "s")], capture_output=True, text=True)
+        seiten = sorted(ordner.glob("s-*.jpg"))
+        if lauf.returncode != 0 or not seiten:
+            return "pdftoppm-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
+        lauf = subprocess.run(["img2pdf", "-o", str(ziel), *map(str, seiten)], capture_output=True, text=True)
+        if lauf.returncode != 0 or not ziel.exists():
+            ziel.unlink(missing_ok=True)
+            return "img2pdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
+        return None
+    finally:
+        shutil.rmtree(ordner, ignore_errors=True)
+
+
+def _fraktur_da():
+    if not shutil.which("tesseract"):
+        return False
+    t = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True).stdout
+    return "frk" in t.split()
+
+
+def pdf_texterkennung(quelle, ziel, dpi=250):
+    """Legt mit ocrmypdf eine Textschicht an. Scheitert das, wird die Datei mit qpdf
+    entschlüsselt oder mit pdftoppm und img2pdf neu gerastert, bei zu wenig Text wird
+    Fraktur versucht. Gibt (angenommen, Grund, Weg) zurück."""
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    if not ziel.exists():
-        tmp = ziel.with_suffix(".teil")
-        lauf = subprocess.run(["ocrmypdf", "-q", "-l", "deu+eng", "--skip-text", "--output-type", "pdf",
-                               "--optimize", "1", str(quelle), str(tmp)], capture_output=True, text=True)
-        if lauf.returncode != 0 or not tmp.exists():
-            tmp.unlink(missing_ok=True)
-            return False, "ocrmypdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:120]
-        tmp.rename(ziel)
-    if seitenzahl(quelle) != seitenzahl(ziel):
-        return False, "Seitenzahl weicht nach der Texterkennung ab"
-    if not hat_text(ziel, mindestens=100):
-        return False, "auch nach der Texterkennung kaum Text"
-    return True, ""
+    s_alt = seitenzahl(quelle)
+    alt = quelle.stat().st_size
+    grenze = max(2 * alt, alt + 20e6)
+
+    def pruefen(datei):
+        if seitenzahl(datei) != s_alt:
+            return "Seitenzahl weicht nach der Texterkennung ab"
+        if datei.stat().st_size > grenze:
+            return f"zu groß nach der Texterkennung ({datei.stat().st_size / 1e6:.0f} MB)"
+        if not hat_text(datei, mindestens=100):
+            return "auch nach der Texterkennung kaum Text"
+        return None
+
+    gruende = []
+    versuche = [("Texterkennung", quelle, "deu+eng")]
+    if ziel.exists():
+        if not pruefen(ziel):
+            return True, "", "Texterkennung"
+        ziel.unlink()
+
+    def aufraeumen():
+        for hilfsdatei in ziel.parent.glob(ziel.stem + "-hilf-*.pdf"):
+            hilfsdatei.unlink(missing_ok=True)
+
+    while versuche:
+        weg, eingabe, sprachen = versuche.pop(0)
+        if eingabe is None:
+            # neu rastern erst dann, wenn es gebraucht wird
+            eingabe = ziel.with_name(ziel.stem + "-hilf-raster.pdf")
+            f2 = _neu_rastern(quelle, eingabe, dpi)
+            if f2:
+                gruende.append(f"neu rastern: {f2}")
+                continue
+        fehler = _ocrmypdf(eingabe, ziel, sprachen)
+        grund = f"ocrmypdf-Fehler: {fehler}" if fehler else pruefen(ziel)
+        if not grund:
+            aufraeumen()
+            return True, "", weg
+        ziel.unlink(missing_ok=True)
+        gruende.append(f"{weg}: {grund}")
+        if weg != "Texterkennung":
+            continue
+        if fehler:
+            if "InputFileError" in fehler or "ncrypt" in fehler:
+                offen = ziel.with_name(ziel.stem + "-hilf-offen.pdf")
+                f2 = _entschluesseln(quelle, offen)
+                if f2:
+                    gruende.append(f"entschlüsseln: {f2}")
+                else:
+                    versuche.append(("Texterkennung nach Entschlüsseln", offen, sprachen))
+            versuche.append(("Texterkennung nach Neurastern", None, sprachen))
+        elif "kaum Text" in grund and _fraktur_da():
+            versuche.append(("Texterkennung Fraktur", quelle, "frk+deu"))
+    aufraeumen()
+    return False, "; ".join(gruende), ""
 
 
 def datei_ersetzen(z, key, alt_md5, pfad, name):
@@ -521,12 +622,16 @@ def datei_ersetzen(z, key, alt_md5, pfad, name):
         return str(e.code if isinstance(e, SystemExit) else e)
 
 
-def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben):
+def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=False):
     werkzeuge_pruefen("gs", "pdfinfo", "pdftotext", *(["ocrmypdf"] if texterkennung else []))
     erledigt = set()
     if AUFBEREITET.exists():
         with open(AUFBEREITET, encoding="utf-8") as f:
             erledigt = {zeile.split("\t")[0] for zeile in f if zeile.strip()}
+    verworfen = set()
+    if VERWORFEN.exists() and not erneut:
+        with open(VERWORFEN, encoding="utf-8") as f:
+            verworfen = {tuple(zeile.split("\t")[:3]) for zeile in f if zeile.strip()}
     print("Prüfe PDF-Anhänge auf Größe" + (" und Textschicht" if texterkennung else "") + " ...", flush=True)
     kandidaten = []
     for item in z.alle("items"):
@@ -538,6 +643,10 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben):
             continue
         gross = pfad.stat().st_size >= ab_mb * 1e6
         ocr = texterkennung and not hat_text(pfad)
+        if (gross or ocr) and verworfen:
+            md5 = pruefsumme(pfad)
+            gross = gross and (d["key"], md5, "verkleinern") not in verworfen
+            ocr = ocr and (d["key"], md5, "texterkennung") not in verworfen
         if gross or ocr:
             kandidaten.append((d, pfad, ocr, gross))
     kandidaten.sort(key=lambda x: (not x[2], -x[1].stat().st_size))
@@ -563,16 +672,17 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben):
     for nr, (d, pfad, ocr, gross) in enumerate(kandidaten, 1):
         md5 = pruefsumme(pfad)
         alt = pfad.stat().st_size / 1e6
-        aktuell, schritte = pfad, []
+        aktuell, schritte, gescheitert = pfad, [], []
         if ocr:
             ziel = KLEIN / f"{d['key']}_{md5[:8]}_ocr.pdf"
-            ok, grund = pdf_texterkennung(aktuell, ziel)
+            ok, grund, weg = pdf_texterkennung(aktuell, ziel, max(dpi, 250))
             if ok:
                 aktuell = ziel
-                schritte.append("Texterkennung")
+                schritte.append(weg)
             else:
                 schritte.append(f"keine Texterkennung ({grund})")
-        if aktuell.stat().st_size >= ab_mb * 1e6:
+                gescheitert.append(("texterkennung", grund))
+        if gross and aktuell.stat().st_size >= ab_mb * 1e6:
             ziel = KLEIN / f"{d['key']}_{md5[:8]}_{'ocr_' if aktuell != pfad else ''}{dpi}.pdf"
             ok, grund = pdf_verkleinern(aktuell, ziel, dpi)
             if ok:
@@ -580,6 +690,14 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben):
                 schritte.append("verkleinert")
             else:
                 schritte.append(f"nicht verkleinert ({grund})")
+                gescheitert.append(("verkleinern", grund))
+        if schreiben and gescheitert:
+            neu_liste = not VERWORFEN.exists()
+            with open(VERWORFEN, "a", encoding="utf-8") as f:
+                if neu_liste:
+                    f.write("schluessel\tmd5\tschritt\tgrund\tdatei\tdatum\n")
+                for schritt, grund in gescheitert:
+                    f.write(f"{d['key']}\t{md5}\t{schritt}\t{grund}\t{pfad.name}\t{datetime.now():%Y-%m-%d}\n")
         neu = aktuell.stat().st_size / 1e6
         zeile = f"{nr:4}/{len(kandidaten)} {alt:6.0f} -> {neu:5.0f} MB  {pfad.name[:60]}  {', '.join(schritte)}"
         if aktuell == pfad:
@@ -1145,6 +1263,7 @@ def main():
     v.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
     v.add_argument("--ohne-texterkennung", action="store_true", help="nur verkleinern")
     v.add_argument("--probe", type=int, default=0, metavar="N", help="die ersten N nur zur Ansicht rechnen")
+    v.add_argument("--erneut", action="store_true", help="auch Dateien, die früher verworfen wurden")
     v.add_argument("--schreiben", action="store_true")
     k = unter.add_parser("katalog", help="Literaturliste gegen einen Bibliothekskatalog im K10plus prüfen")
     k.add_argument("--tabelle", type=Path, default=KANDIDATEN, help=f"Kandidaten (Standard: {KANDIDATEN})")
@@ -1179,7 +1298,8 @@ def main():
         befehl_importieren(z, args.tabelle, args.schreiben, args.grenze, args.verkleinern_ab, args.dpi,
                            args.hoechstens)
     elif args.befehl == "aufbereiten":
-        befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben)
+        befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben,
+                           args.erneut)
     elif args.befehl == "katalog":
         befehl_katalog(z, plan, args.tabelle, args.ausgabe, args.datenbank, args.link)
 

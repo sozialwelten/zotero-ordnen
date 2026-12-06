@@ -21,8 +21,8 @@ python3 zotero_ordnen.py importieren [--tabelle DATEI]
 python3 zotero_ordnen.py importieren --schreiben [--grenze N] [--verkleinern-ab MB] [--dpi N] [--hoechstens MB]
 python3 zotero_ordnen.py eingang [--schreiben]
 python3 zotero_ordnen.py anhaengen [--ordner DIR] [--schreiben] [--aufraeumen]
-python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--probe N]
-python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung]
+python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--erneut] [--probe N]
+python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung] [--erneut]
 python3 zotero_ordnen.py katalog [--tabelle DATEI] [--ausgabe DATEI] [--datenbank NAME] [--link URL]
 python3 zotero_ordnen.py abgleich ORDNER ... [--flach ORDNER] [--bericht DATEI] [--loeschen]
 ```
@@ -49,13 +49,15 @@ Vor dem Import berechnet das Programm für jede Datei die MD5-Prüfsumme und üb
 
 ## Aufbereiten
 
-`aufbereiten` sucht alle PDF-Anhänge mit gespeicherter Datei, die auf den ersten sechs Seiten weniger als 300 Zeichen Text haben oder mindestens 80 MB groß sind (`--ab`). Scans ohne Text bekommen mit `ocrmypdf` (Deutsch und Englisch, `--skip-text`) eine Textschicht. Danach lassen sie sich durchsuchen, und „Metadaten abrufen“ in Zotero findet eher etwas. Große Dateien rechnet Ghostscript neu, Bilder in Farbe und Graustufen mit 200 dpi (`--dpi`), Strichbilder mit mindestens 300 dpi. Text und Textschicht bleiben erhalten. Ein verkleinertes Ergebnis wird nur genommen, wenn es höchstens zwei Drittel so groß ist und laut `pdfinfo` dieselbe Seitenzahl hat, eine Texterkennung nur bei gleicher Seitenzahl und vorhandenem Text.
+`aufbereiten` sucht alle PDF-Anhänge mit gespeicherter Datei, die auf den ersten sechs Seiten weniger als 300 Zeichen Text haben oder mindestens 80 MB groß sind (`--ab`). Scans ohne Text bekommen mit `ocrmypdf` (Deutsch und Englisch, `--skip-text`) eine Textschicht. Danach lassen sie sich durchsuchen, und „Metadaten abrufen“ in Zotero findet eher etwas. Große Dateien rechnet Ghostscript neu, Bilder in Farbe und Graustufen mit 200 dpi (`--dpi`), Strichbilder mit mindestens 300 dpi. Text und Textschicht bleiben erhalten. Ein verkleinertes Ergebnis wird nur genommen, wenn es höchstens zwei Drittel so groß ist und laut `pdfinfo` dieselbe Seitenzahl hat, eine Texterkennung nur bei gleicher Seitenzahl, vorhandenem Text und höchstens doppelter Größe (mindestens 20 MB Spielraum).
+
+Scheitert die Texterkennung, versucht das Programm weitere Wege. Bei `InputFileError`, meist ein verschlüsseltes E-Book, entschlüsselt `qpdf --decrypt` die Datei, sofern sie kein Benutzerpasswort hat. Bei anderen Fehlern von `ocrmypdf`, etwa nicht unterstützten Bildformaten oder beschädigten Streams, rechnet `pdftoppm` jede Seite als Graustufen-JPEG mit 250 dpi neu (oder `--dpi`, wenn höher), `img2pdf` setzt die Seiten wieder zusammen, und die Texterkennung läuft auf dem Ergebnis. Kommt kaum Text heraus und ist das Tesseract-Modell `frk` installiert (Paket `tesseract-ocr-frk`), folgt ein Versuch mit Fraktur. Was dann immer noch scheitert, steht mit Schlüssel, Prüfsumme, Schritt und Grund in `~/.local/state/zotero-aufraeumen/aufbereiten_verworfen.tsv` und wird bei späteren Läufen übersprungen, solange sich die Datei nicht ändert. Das gilt ebenso für Dateien, die sich nicht verkleinern ließen. `--erneut` nimmt auch die verworfenen Dateien wieder auf.
 
 Ohne weitere Angabe listet der Befehl nur, was er tun würde. `--probe N` rechnet die ersten N Dateien nach `/tmp/zotero-ordnen/klein/`, ohne in Zotero etwas zu ändern. `--schreiben` bearbeitet alle und ersetzt die Datei des Anhangs über die lokale Schnittstelle (`If-Match` mit der alten Prüfsumme), schon gerechnete Dateien werden wiederverwendet. Jeder ersetzte Anhang kommt nach `~/.local/state/zotero-aufraeumen/aufbereitet.tsv` und wird beim nächsten Lauf übersprungen. Zotero lädt die neuen Dateien beim nächsten Abgleich hoch. `--ohne-texterkennung` verkleinert nur.
 
 `importieren --verkleinern-ab MB` verkleinert PDFs ab der angegebenen Größe schon vor dem Hochladen. Das hilft bei Dateien, an denen das Hochladen über die lokale Schnittstelle scheitert.
 
-Gebraucht werden `gs` (ghostscript), `pdfinfo` und `pdftotext` (poppler-utils) sowie für die Texterkennung `ocrmypdf` mit den Sprachdaten `tesseract-ocr-deu`.
+Gebraucht werden `gs` (ghostscript), `pdfinfo` und `pdftotext` (poppler-utils) sowie für die Texterkennung `ocrmypdf` mit den Sprachdaten `tesseract-ocr-deu`. Für die Auswege kommen `qpdf`, `pdftoppm` (poppler-utils), `img2pdf` und wahlweise `tesseract-ocr-frk` hinzu. Fehlt eines davon, entfällt nur der jeweilige Ausweg.
 
 ## Katalog
 
