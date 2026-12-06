@@ -530,9 +530,15 @@ def _neu_rastern(quelle, ziel, dpi):
         if not seiten:
             return "pdftoppm-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
         if img2pdf:
-            ziel.write_bytes(img2pdf.convert([str(s) for s in seiten]))
+            # pdftoppm schreibt keine Auflösung ins JPEG, deshalb die Seitengröße aus dpi berechnen
+            try:
+                layout = img2pdf.get_fixed_dpi_layout_fun((dpi, dpi))
+                ziel.write_bytes(img2pdf.convert([str(s) for s in seiten], layout_fun=layout))
+            except Exception as e:
+                ziel.unlink(missing_ok=True)
+                return f"img2pdf-Fehler: {e}"[:120]
         else:
-            lauf = subprocess.run(["img2pdf", "-o", str(ziel), *map(str, seiten)], capture_output=True, text=True)
+            lauf = subprocess.run(["img2pdf", "--imgsize", f"{dpi}dpi", "-o", str(ziel), *map(str, seiten)], capture_output=True, text=True)
             if lauf.returncode != 0 or not ziel.exists():
                 ziel.unlink(missing_ok=True)
                 return "img2pdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
@@ -686,7 +692,10 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
         aktuell, schritte, gescheitert = pfad, [], []
         if ocr:
             ziel = KLEIN / f"{d['key']}_{md5[:8]}_ocr.pdf"
-            ok, grund, weg = pdf_texterkennung(aktuell, ziel, max(dpi, 250))
+            try:
+                ok, grund, weg = pdf_texterkennung(aktuell, ziel, max(dpi, 250))
+            except Exception as e:
+                ok, grund, weg = False, f"unerwarteter Fehler: {type(e).__name__}: {e}"[:160], ""
             if ok:
                 aktuell = ziel
                 schritte.append(weg)
