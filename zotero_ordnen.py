@@ -473,8 +473,10 @@ VERWORFEN = ZUSTAND / "aufbereiten_verworfen.tsv"
 
 
 def hat_text(pfad, seiten=6, mindestens=300):
+    """Prüft, ob die ersten Seiten (seiten=None: alle) zusammen genug Text haben."""
     try:
-        t = subprocess.run(["pdftotext", "-l", str(seiten), "-q", str(pfad), "-"], capture_output=True,
+        bereich = ["-l", str(seiten)] if seiten else []
+        t = subprocess.run(["pdftotext", *bereich, "-q", str(pfad), "-"], capture_output=True,
                            text=True, errors="replace", timeout=120).stdout
     except subprocess.TimeoutExpired:
         return False
@@ -510,8 +512,14 @@ def _entschluesseln(quelle, ziel):
 def _neu_rastern(quelle, ziel, dpi):
     """Rechnet jede Seite mit pdftoppm als Graustufen-JPEG neu und setzt sie mit img2pdf
     wieder zusammen. Hilft bei Bildformaten und beschädigten Streams, an denen ocrmypdf scheitert."""
-    if not (shutil.which("pdftoppm") and shutil.which("img2pdf")):
-        return "pdftoppm oder img2pdf fehlt"
+    if not shutil.which("pdftoppm"):
+        return "pdftoppm fehlt (poppler-utils)"
+    try:
+        import img2pdf
+    except ImportError:
+        img2pdf = None
+        if not shutil.which("img2pdf"):
+            return "img2pdf fehlt (Paket img2pdf)"
     ordner = ziel.with_suffix(".seiten")
     shutil.rmtree(ordner, ignore_errors=True)
     ordner.mkdir(parents=True)
@@ -519,12 +527,15 @@ def _neu_rastern(quelle, ziel, dpi):
         lauf = subprocess.run(["pdftoppm", "-r", str(dpi), "-gray", "-jpeg", "-jpegopt", "quality=80",
                                str(quelle), str(ordner / "s")], capture_output=True, text=True)
         seiten = sorted(ordner.glob("s-*.jpg"))
-        if lauf.returncode != 0 or not seiten:
+        if not seiten:
             return "pdftoppm-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
-        lauf = subprocess.run(["img2pdf", "-o", str(ziel), *map(str, seiten)], capture_output=True, text=True)
-        if lauf.returncode != 0 or not ziel.exists():
-            ziel.unlink(missing_ok=True)
-            return "img2pdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
+        if img2pdf:
+            ziel.write_bytes(img2pdf.convert([str(s) for s in seiten]))
+        else:
+            lauf = subprocess.run(["img2pdf", "-o", str(ziel), *map(str, seiten)], capture_output=True, text=True)
+            if lauf.returncode != 0 or not ziel.exists():
+                ziel.unlink(missing_ok=True)
+                return "img2pdf-Fehler: " + (lauf.stderr.strip().splitlines() or ["?"])[-1][:100]
         return None
     finally:
         shutil.rmtree(ordner, ignore_errors=True)
@@ -551,7 +562,7 @@ def pdf_texterkennung(quelle, ziel, dpi=250):
             return "Seitenzahl weicht nach der Texterkennung ab"
         if datei.stat().st_size > grenze:
             return f"zu groß nach der Texterkennung ({datei.stat().st_size / 1e6:.0f} MB)"
-        if not hat_text(datei, mindestens=100):
+        if not hat_text(datei, seiten=None, mindestens=100 * min(s_alt or 1, 10)):
             return "auch nach der Texterkennung kaum Text"
         return None
 
