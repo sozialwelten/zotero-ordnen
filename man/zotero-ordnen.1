@@ -1,0 +1,174 @@
+.TH ZOTERO-ORDNEN 1 "Dezember 2026" "zotero-ordnen" "Werkzeuge"
+.nh
+.SH NAME
+zotero-ordnen \- Zotero-Bibliothek über die lokale Schnittstelle ordnen, füllen und prüfen
+.SH ÜBERSICHT
+.B zotero-ordnen
+.RB [ \-\-plan
+.IR PLAN.toml ]
+.I BEFEHL
+.RI [ OPTIONEN ]
+.SH BESCHREIBUNG
+.B zotero-ordnen
+spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter
+.B http://localhost:23119/api/
+anbietet. Es braucht weder ein Konto bei zotero.org noch einen API-Schlüssel
+von dort und nutzt nur die Standardbibliothek von Python ab 3.11. Gearbeitet
+wird nur mit „Meine Bibliothek“, nicht mit Gruppenbibliotheken.
+.PP
+Ohne
+.B \-\-schreiben
+ist jeder Befehl ein Probelauf und ändert nichts. Jede Änderung eines Eintrags
+geht mit
+.B If-Unmodified-Since-Version
+an Zotero. Hat sich ein Eintrag seit dem Lesen geändert, lehnt Zotero ab, und
+das Programm hält an.
+.SH BEFEHLE
+.SS Sammlungen nach Plan
+.TP
+.B sammlungen \fR[\fB\-\-schreiben\fR]
+legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Eltern vor ihren
+Untersammlungen.
+.TP
+.B umsortieren \fR[\fB\-\-schreiben\fR] [\fB\-\-ausfuehrlich\fR]
+fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen
+Sammlungen oder einer Einzelregel ergeben. Bisherige Sammlungen bleiben. Bricht
+ab, solange Zielsammlungen fehlen.
+.TP
+.B aufraeumen \fR[\fB\-\-schreiben\fR]
+löscht alle Sammlungen, die nicht im Plan stehen, Untersammlungen zuerst. Die
+Einträge bleiben. Liegt auch nur ein Eintrag aus diesen Sammlungen in keiner
+Sammlung des Plans, löscht der Befehl nichts und nennt die Titel.
+.TP
+.B eingang \fR[\fB\-\-schreiben\fR]
+legt alle Einträge ohne Sammlung in „99 Eingang“, einen anderen Namen setzt
+.B eingang
+im Plan.
+.SS Dateien hinein
+.TP
+.B anhaengen \fR[\fB\-\-ordner\fR \fIORDNER\fR] [\fB\-\-schreiben\fR] [\fB\-\-aufraeumen\fR]
+sucht in einem Ordner, Standard
+.BR ~/Downloads ,
+PDFs und EPUBs mit einer ISBN-13 oder DOI im Dateinamen und hängt sie an den
+Eintrag mit passender ISBN, DOI, Extra oder URL. Einträge mit schon
+vorhandener Datei bleiben außen vor.
+.B \-\-aufraeumen
+legt angehängte Dateien danach mit
+.B gio trash
+in den Papierkorb.
+.TP
+.B importieren \fR[\fB\-\-tabelle\fR \fIDATEI\fR] [\fB\-\-schreiben\fR] [\fB\-\-grenze\fR \fIN\fR] [\fB\-\-verkleinern\-ab\fR \fIMB\fR] [\fB\-\-dpi\fR \fIN\fR] [\fB\-\-hoechstens\fR \fIMB\fR]
+importiert Dateien nach einer Einteilungstabelle mit den Spalten art, ziel,
+sicherheit, grund, datei und MB als eigenständige Anhänge in ihre Sammlungen.
+Dateien, deren MD5-Prüfsumme schon in Zotero liegt, werden übersprungen.
+Kapitel eines Lehrbuchs werden je Ordner mit
+.B pdfunite
+zusammengeführt. Ein Protokoll macht abgebrochene Läufe fortsetzbar.
+.B \-\-grenze
+begrenzt die Zahl,
+.B \-\-hoechstens
+lässt große Dateien aus,
+.B \-\-verkleinern\-ab
+verkleinert vor dem Hochladen.
+.SS Dateien aufbereiten
+.TP
+.B aufbereiten \fR[\fB\-\-ab\fR \fIMB\fR] [\fB\-\-dpi\fR \fIN\fR] [\fB\-\-ohne\-texterkennung\fR] [\fB\-\-probe\fR \fIN\fR] [\fB\-\-erneut\fR] [\fB\-\-schreiben\fR]
+nimmt PDF-Anhänge mit weniger als 300 Zeichen Text auf den ersten sechs Seiten
+oder ab 80 MB. Scans bekommen mit
+.B ocrmypdf
+eine Textschicht in Deutsch und Englisch, große Dateien rechnet Ghostscript
+mit 200 dpi neu. Ein Ergebnis gilt nur bei gleicher Seitenzahl und deutlichem
+Gewinn. Scheitert die Texterkennung, folgen Auswege über
+.BR qpdf ,
+neu gerasterte Seiten und Fraktur. Was dann noch scheitert, wird vermerkt und
+später übersprungen, bis
+.BR \-\-erneut .
+.B \-\-probe
+rechnet die ersten N nur zur Ansicht,
+.B \-\-schreiben
+ersetzt die Dateien der Anhänge.
+.SS Prüfen
+.TP
+.B katalog \fR[\fB\-\-tabelle\fR \fIDATEI\fR] [\fB\-\-ausgabe\fR \fIDATEI\fR] [\fB\-\-datenbank\fR \fINAME\fR] [\fB\-\-link\fR \fIURL\fR]
+prüft eine Liste gesuchter Bücher über die SRU-Schnittstelle des K10plus
+gegen den Katalog einer Bibliothek und gegen Zotero und schreibt eine
+HTML-Seite: E-Book, E-Book nur vor Ort, nur gedruckt oder nicht gefunden, mit
+Treffern, Links und einem Hinweis, wenn das Werk schon in Zotero liegt. Ändert
+nichts in Zotero.
+.TP
+.B abgleich \fIORDNER\fR … [\fB\-\-flach\fR \fIORDNER\fR] [\fB\-\-bericht\fR \fIDATEI\fR] [\fB\-\-loeschen\fR]
+prüft für jede Datei der Ordner, ob sie schon in Zotero liegt, über das
+Importprotokoll und die MD5-Prüfsumme. Liest dafür
+.B zotero.sqlite
+schreibgeschützt, auch bei laufendem Zotero. Mit
+.B \-\-loeschen
+löscht es nur Dateien, die nachweislich in Zotero liegen, und leer gewordene
+Unterordner, nie etwas in der Bibliothek.
+.SH PLAN
+Standard ist
+.BR ~/.config/zotero-ordnen/plan.toml ,
+ein anderer Ort geht mit
+.BR \-\-plan .
+Sammlungen stehen als Pfad mit
+.BR / .
+.PP
+.RS
+.nf
+eingang = "99 Eingang"
+struktur = ["01 Soziologie", "01 Soziologie/Theorie"]
+
+[umsortieren]
+"Alte Sammlung" = ["01 Soziologie/Theorie"]
+
+[[einzeln]]
+titel = "Titel eines Werks"
+ziel = ["01 Soziologie/Theorie"]
+
+[katalog]
+datenbank = "opac-de-18"
+link = "https://katalog.example.org/Record/"
+.fi
+.RE
+.PP
+Einzelne Werte wie
+.B eingang
+stehen vor der ersten Tabelle. Einzelregeln vergleichen den Titel ohne
+Auszeichnung, Satzzeichen, Leerzeichen und Groß- und Kleinschreibung.
+.SH DATEIEN
+.TP
+.B ~/.config/zotero-ordnen/schluessel
+Schreibschlüssel, den Zotero beim ersten schreibenden Lauf nach Rückfrage
+vergibt, Rechte 600. Er gilt für alle Bibliotheken des Kontos, einschließlich
+Löschen. Widerrufen in Zotero unter Einstellungen, Erweitert, „Clear Write
+Authorizations“, danach die Datei löschen.
+.TP
+.B ~/.local/state/zotero-aufraeumen/
+Tabellen, Protokolle und Berichte: Einteilung, Importprotokoll, Fehlschläge,
+aufbereitete und verworfene Dateien, Katalogseite, Abgleich und Gelöschtes.
+.SH VORAUSSETZUNGEN
+Zotero 10 oder neuer läuft, und unter Einstellungen, Erweitert, ist erlaubt,
+dass andere Anwendungen auf diesem Rechner mit Zotero kommunizieren. Vor dem
+ersten schreibenden Lauf bei geschlossenem Zotero
+.B zotero.sqlite
+sichern. Für
+.B aufbereiten
+und
+.B importieren
+werden je nach Weg
+.BR gs ,
+.BR pdfinfo ,
+.BR pdftotext ,
+.BR pdfunite ,
+.BR pdftoppm ,
+.BR ocrmypdf
+mit tesseract-ocr-deu,
+.BR qpdf ,
+.B img2pdf
+und wahlweise tesseract-ocr-frk gebraucht. Fehlt eines, entfällt nur dieser
+Weg.
+.SH GRENZEN
+Nur „Meine Bibliothek“. Einträge löscht das Programm nicht, mit einer
+Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat.
+.SH SIEHE AUCH
+README im Repo mit der empfohlenen Einrichtung von Zotero,
+.BR pdf_reduktion (1)

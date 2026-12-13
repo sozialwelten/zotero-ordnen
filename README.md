@@ -2,6 +2,8 @@
 
 Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge, prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus und gleicht Ordner gegen die Bibliothek ab, damit Dateien, die schon in Zotero liegen, gelöscht werden können. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
+Alle Befehle mit ihren Optionen beschreibt `man zotero-ordnen`. Die Manpage liegt unter `man/`, verknüpft wird sie mit `ln -s ~/Arbeitsmappe_Lokal/Code/zotero-ordnen/man/zotero-ordnen.1 ~/.local/share/man/man1/`.
+
 ## Voraussetzungen
 
 Zotero 10 oder neuer muss laufen. In Zotero unter Einstellungen, Erweitert, muss erlaubt sein, dass andere Anwendungen auf diesem Rechner mit Zotero kommunizieren. Lesen geht dann ohne weiteres. Zum Schreiben fragt Zotero beim ersten schreibenden Lauf in einem Dialog nach. Ein Lauf ändert viele Einträge, deshalb ist dort „Immer erlauben“ zu wählen. Der Schlüssel liegt danach in `~/.config/zotero-ordnen/schluessel` (Rechte 600) und gilt für alle Bibliotheken, die das Zotero-Konto bearbeiten darf, einschließlich Löschen. Zurückziehen lässt er sich in Zotero unter Einstellungen, Erweitert, mit „Clear Write Authorizations“. Danach die Datei löschen.
