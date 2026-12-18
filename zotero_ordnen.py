@@ -312,13 +312,17 @@ def befehl_aufraeumen(z, plan, schreiben):
 
 
 def quelle(datei):
-    """Pfade der Einteilung sind relativ zu ~/Nextcloud/Wolkenstadt, außer ~/Downloads
-    und absoluten Pfaden."""
+    """Pfade der Einteilung sind relativ zu dem Ordner, den ZOTERO_ORDNEN_BASIS nennt, außer
+    ~/Downloads und absoluten Pfaden. Der Ordner ist persönlich und steht deshalb nicht im Code."""
     if datei.startswith("/"):
         return Path(datei)
     if datei.startswith("Downloads/"):
         return Path.home() / datei
-    return Path.home() / "Nextcloud" / "Wolkenstadt" / datei
+    basis = os.environ.get("ZOTERO_ORDNEN_BASIS")
+    if not basis:
+        sys.exit("ZOTERO_ORDNEN_BASIS ist nicht gesetzt: Ordner, zu dem die Pfade der Einteilung "
+                 "relativ sind, etwa in der persönlichen Alias-Datei")
+    return Path(basis).expanduser() / datei
 
 
 def pruefsumme(pfad):

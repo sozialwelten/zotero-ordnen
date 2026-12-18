@@ -145,6 +145,17 @@ Authorizations“, danach die Datei löschen.
 .B ~/.local/state/zotero-aufraeumen/
 Tabellen, Protokolle und Berichte: Einteilung, Importprotokoll, Fehlschläge,
 aufbereitete und verworfene Dateien, Katalogseite, Abgleich und Gelöschtes.
+.SH UMGEBUNG
+.TP
+.B ZOTERO_ORDNEN_BASIS
+Ordner, zu dem die Pfade der Einteilung und des Importprotokolls relativ sind,
+außer Pfaden unter
+.I Downloads/
+und absoluten Pfaden. Nötig für
+.B importieren
+und
+.BR abgleich .
+Er gehört in eine persönliche Alias-Datei, nicht ins Repo.
 .SH VORAUSSETZUNGEN
 Zotero 10 oder neuer läuft, und unter Einstellungen, Erweitert, ist erlaubt,
 dass andere Anwendungen auf diesem Rechner mit Zotero kommunizieren. Vor dem
