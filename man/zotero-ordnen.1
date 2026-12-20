@@ -104,6 +104,17 @@ schreibgeschützt, auch bei laufendem Zotero. Mit
 .B \-\-loeschen
 löscht es nur Dateien, die nachweislich in Zotero liegen, und leer gewordene
 Unterordner, nie etwas in der Bibliothek.
+.SS Felder bereinigen
+.TP
+.B extra \fIMUSTER\fR [\fB\-\-schreiben\fR]
+entfernt aus dem Feld Extra aller Einträge, was auf den regulären Ausdruck
+.I MUSTER
+nach Python passt, Zeile für Zeile. Eine Zeile mit Treffer verliert danach
+Leerzeichen, Kommas, Semikolons und senkrechte Striche an ihren Enden, eine
+leer gewordene Zeile entfällt. Der Probelauf zeigt alte und neue Zeilen,
+.B \-\-schreiben
+ändert und vermerkt alten und neuen Inhalt in
+.BR extra_protokoll.tsv .
 .SH PLAN
 Standard ist
 .BR ~/.config/zotero-ordnen/plan.toml ,
@@ -144,7 +155,8 @@ Authorizations“, danach die Datei löschen.
 .TP
 .B ~/.local/state/zotero-aufraeumen/
 Tabellen, Protokolle und Berichte: Einteilung, Importprotokoll, Fehlschläge,
-aufbereitete und verworfene Dateien, Katalogseite, Abgleich und Gelöschtes.
+aufbereitete und verworfene Dateien, Katalogseite, Abgleich und Gelöschtes,
+alte Inhalte des Felds Extra.
 .SH UMGEBUNG
 .TP
 .B ZOTERO_ORDNEN_BASIS
@@ -180,6 +192,15 @@ Weg.
 .SH GRENZEN
 Nur „Meine Bibliothek“. Einträge löscht das Programm nicht, mit einer
 Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat.
+.SH BEISPIELE
+Prüfvermerke wie „Seiten prüfen“ oder „Verlag prüfen (…)“ aus Extra
+entfernen, Herkunftsvermerke wie „ungeprüft“ stehen lassen:
+.PP
+.RS
+.nf
+zotero-ordnen extra '(?:[,;|]\es*)?[\ew ]*\ebprüfen\eb(?:\es*\e([^)]*\e))?'
+.fi
+.RE
 .SH SIEHE AUCH
 README im Repo mit der empfohlenen Einrichtung von Zotero,
 .BR pdf_reduktion (1)

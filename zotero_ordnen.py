@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
 Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren, PDFs aufbereiten,
-Literaturlisten gegen einen Bibliothekskatalog im K10plus prüfen und Ordner gegen die
-Bibliothek abgleichen.
+Literaturlisten gegen einen Bibliothekskatalog im K10plus prüfen, Ordner gegen die
+Bibliothek abgleichen und Vermerke im Feld Extra entfernen.
 
 Arbeitet über die lokale Schnittstelle von Zotero 10 (http://localhost:23119/api/).
 Zotero muss laufen, und unter Einstellungen > Erweitert muss der Zugriff
@@ -45,6 +45,7 @@ KANDIDATEN = ZUSTAND / "literatur_kandidaten.tsv"
 KATALOGSEITE = ZUSTAND / "literatur_katalog.html"
 ABGLEICH_BERICHT = ZUSTAND / "abgleich_bericht.tsv"
 ABGLEICH_GELOESCHT = ZUSTAND / "abgleich_geloescht.tsv"
+EXTRA_PROTOKOLL = ZUSTAND / "extra_protokoll.tsv"
 SRU = "https://sru.k10plus.de/"
 MARC = {"zs": "http://www.loc.gov/zing/srw/", "m": "http://www.loc.gov/MARC21/slim"}
 ARBEIT = Path("/tmp/zotero-ordnen")
@@ -1256,6 +1257,66 @@ def befehl_abgleich(ordner, flach, loeschen, bericht):
     print(f"Gelöscht: {len(weg)} Dateien, {leer} leere Unterordner. Protokoll: {ABGLEICH_GELOESCHT}")
 
 
+TRENNER = " \t,;|"
+
+
+def extra_bereinigen(text, regel):
+    """Entfernt die Treffer von regel zeilenweise aus text. Eine Zeile mit Treffer verliert
+    danach Trenner am Anfang und Ende, eine leer gewordene Zeile entfällt. Gibt den neuen
+    Text und die Liste der geänderten Zeilen als (alt, neu oder None) zurück."""
+    zeilen, geaendert = [], []
+    for zeile in text.splitlines():
+        rest = regel.sub("", zeile)
+        if rest == zeile:
+            zeilen.append(zeile)
+            continue
+        rest = re.sub(r" {2,}", " ", rest).strip(TRENNER)
+        geaendert.append((zeile, rest or None))
+        if rest:
+            zeilen.append(rest)
+    return "\n".join(zeilen), geaendert
+
+
+def befehl_extra(z, muster, schreiben):
+    try:
+        regel = re.compile(muster)
+    except re.error as e:
+        sys.exit(f"Muster ungültig: {e}")
+    aenderungen = []
+    for item in z.alle("items/top"):
+        d = item["data"]
+        alt = d.get("extra") or ""
+        if not alt or d.get("deleted"):
+            continue
+        neu, zeilen = extra_bereinigen(alt, regel)
+        if zeilen:
+            aenderungen.append((d["key"], d["version"], d.get("title") or d["itemType"], alt, neu, zeilen))
+    print(f"Einträge mit Treffern im Feld Extra: {len(aenderungen)}")
+    for key, _, titel, _, _, zeilen in aenderungen:
+        print(f"{key}  {titel[:70]}")
+        for vorher, nachher in zeilen:
+            print(f"    alt: {vorher}")
+            print(f"    neu: {nachher if nachher is not None else '(Zeile entfällt)'}")
+    if not aenderungen:
+        return
+    if not schreiben:
+        print("Probelauf, nichts geändert. Mit --schreiben entfernen.")
+        return
+    z.anmelden()
+    ZUSTAND.mkdir(parents=True, exist_ok=True)
+    neu_protokoll = not EXTRA_PROTOKOLL.exists()
+    jetzt = datetime.now().strftime("%Y-%m-%d %H:%M")
+    with open(EXTRA_PROTOKOLL, "a", encoding="utf-8") as log:
+        if neu_protokoll:
+            log.write("zeit\tschluessel\talt\tneu\n")
+        for key, version, _, alt, neu, _ in aenderungen:
+            z.anfrage("PATCH", f"{BIB}/items/{key}", {"extra": neu},
+                      {"If-Unmodified-Since-Version": str(version)})
+            log.write(f"{jetzt}\t{key}\t{json.dumps(alt, ensure_ascii=False)}\t"
+                      f"{json.dumps(neu, ensure_ascii=False)}\n")
+    print(f"Geändert: {len(aenderungen)} Einträge. Alte Inhalte stehen in {EXTRA_PROTOKOLL}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -1300,6 +1361,9 @@ def main():
                    help="Ordner, von dem nur die Dateien direkt darin geprüft werden (mehrfach möglich)")
     g.add_argument("--bericht", type=Path, default=ABGLEICH_BERICHT, help=f"Bericht (Standard: {ABGLEICH_BERICHT})")
     g.add_argument("--loeschen", action="store_true", help="Dateien löschen, die nachweislich in Zotero liegen")
+    x = unter.add_parser("extra", help="Textstellen im Feld Extra nach einem Muster entfernen")
+    x.add_argument("muster", help="regulärer Ausdruck nach Python, seine Treffer werden aus Extra entfernt")
+    x.add_argument("--schreiben", action="store_true")
     args = parser.parse_args()
     if args.befehl == "abgleich":
         if not args.ordner and not args.flach:
@@ -1324,6 +1388,8 @@ def main():
     elif args.befehl == "aufbereiten":
         befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben,
                            args.erneut)
+    elif args.befehl == "extra":
+        befehl_extra(z, args.muster, args.schreiben)
     elif args.befehl == "katalog":
         befehl_katalog(z, plan, args.tabelle, args.ausgabe, args.datenbank, args.link)
 

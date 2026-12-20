@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge, prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus und gleicht Ordner gegen die Bibliothek ab, damit Dateien, die schon in Zotero liegen, gelöscht werden können. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge, prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus, gleicht Ordner gegen die Bibliothek ab, damit Dateien, die schon in Zotero liegen, gelöscht werden können, und entfernt Vermerke aus dem Feld Extra. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 Alle Befehle mit ihren Optionen beschreibt `man zotero-ordnen`. Die Manpage liegt unter `man/`, verknüpft wird sie mit `ln -s ~/Arbeitsmappe_Lokal/Code/zotero-ordnen/man/zotero-ordnen.1 ~/.local/share/man/man1/`.
 
@@ -27,6 +27,7 @@ python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] 
 python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung] [--erneut]
 python3 zotero_ordnen.py katalog [--tabelle DATEI] [--ausgabe DATEI] [--datenbank NAME] [--link URL]
 python3 zotero_ordnen.py abgleich ORDNER ... [--flach ORDNER] [--bericht DATEI] [--loeschen]
+python3 zotero_ordnen.py extra MUSTER [--schreiben]
 ```
 
 Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
@@ -101,6 +102,14 @@ ziel = ["50 Projekte/Gabe und Fediverse", "01 Soziologie/Soziologische Theorie"]
 Einzelne Werte wie `eingang = "…"` stehen am Anfang der Datei, vor der ersten Tabelle in eckigen Klammern. Sonst ordnet TOML sie dieser Tabelle zu. Tabellen wie `[katalog]` dürfen am Ende stehen.
 
 Unter `umsortieren` steht für jede alte Sammlung, wohin ihre Einträge kommen. Ein Eintrag aus mehreren alten Sammlungen bekommt die Ziele aller dieser Sammlungen. Eine Einzelregel unter `einzeln` ersetzt diese Ziele für einen bestimmten Eintrag. Verglichen wird über den Titel, wobei HTML-Auszeichnung, Satzzeichen, Leerzeichen sowie Groß- und Kleinschreibung keine Rolle spielen. Einzelregeln, zu denen sich kein Eintrag findet, meldet der Probelauf.
+
+## Extra
+
+`extra` entfernt aus dem Feld Extra aller Einträge der obersten Ebene, was auf einen regulären Ausdruck nach Python passt. Gedacht ist das für Vermerke, die ein Import oder eine frühere Durchsicht hinterlassen hat und die nicht mehr gebraucht werden. Der Ausdruck wirkt Zeile für Zeile. Hat eine Zeile einen Treffer, verliert sie danach Leerzeichen, Kommas, Semikolons und senkrechte Striche am Anfang und am Ende. Bleibt nichts übrig, entfällt die Zeile. Zeilen ohne Treffer bleiben unverändert.
+
+Ein Beispiel: Mit dem Ausdruck `(?:[,;|]\s*)?[\w ]*\bprüfen\b(?:\s*\([^)]*\))?` wird aus „Quelle: DigiZeitschriften | Seiten prüfen“ die Zeile „Quelle: DigiZeitschriften“, aus „Herausgabe und Jahr prüfen; Holzschnitt von Ludwig Richter“ die Zeile „Holzschnitt von Ludwig Richter“, und „Heft prüfen“ entfällt. „Angaben aus dem Dateinamen, ungeprüft“ bleibt, weil „ungeprüft“ nicht auf `\bprüfen\b` passt.
+
+Der Probelauf zeigt für jeden Eintrag die alte und die neue Zeile. Mit `--schreiben` schreibt das Programm den neuen Inhalt und vermerkt Schlüssel, alten und neuen Inhalt in `~/.local/state/zotero-aufraeumen/extra_protokoll.tsv`. Die Inhalte stehen dort als JSON-Zeichenkette, damit Zeilenumbrüche erhalten bleiben. Aus dem Protokoll lässt sich ein Eintrag von Hand wiederherstellen.
 
 ## Abgleich
 
