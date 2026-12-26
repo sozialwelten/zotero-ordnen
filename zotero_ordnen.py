@@ -1619,7 +1619,11 @@ def sammlung_finden(pfade, name):
     treffer = [p for p in pfade if p.rsplit("/", 1)[-1].lower() == name.lower()]
     if len(treffer) == 1:
         return treffer[0]
-    sys.exit(f"Sammlung „{name}“ " + ("ist nicht eindeutig: " + ", ".join(treffer) if treffer else "gibt es nicht") + ".")
+    if treffer:
+        sys.exit(f"Sammlung „{name}“ ist nicht eindeutig: {', '.join(treffer)}.")
+    worte = [w for w in re.findall(r"\w+", name.lower()) if len(w) > 3]
+    aehnlich = sorted(p for p in pfade if any(w in p.rsplit("/", 1)[-1].lower() for w in worte))
+    sys.exit(f"Sammlung „{name}“ gibt es nicht." + (f" Ähnlich: {', '.join(aehnlich)}." if aehnlich else ""))
 
 
 def pdfs_zusammenfuegen(quellen, ziel):
