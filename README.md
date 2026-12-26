@@ -1,6 +1,6 @@
 # zotero-ordnen
 
-Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge, prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus, gleicht Ordner gegen die Bibliothek ab, damit Dateien, die schon in Zotero liegen, gelöscht werden können, und entfernt Vermerke aus dem Feld Extra. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
+Legt die Sammlungen einer Zotero-Bibliothek nach einem Plan an, ordnet die vorhandenen Einträge den neuen Sammlungen zu, entfernt danach die Sammlungen, die nicht mehr im Plan stehen, legt neue PDFs mit Angaben zu ihrer DOI oder ISBN als Einträge an, importiert Dateien nach einer Einteilungstabelle in die passenden Sammlungen, versieht Scans mit einer Textschicht, verkleinert große PDF-Anhänge, hängt heruntergeladene PDFs per ISBN oder DOI an vorhandene Einträge, prüft Literaturlisten gegen den Katalog einer Bibliothek im K10plus, gleicht Ordner gegen die Bibliothek ab, damit Dateien, die schon in Zotero liegen, gelöscht werden können, und entfernt Vermerke aus dem Feld Extra. Das Programm spricht mit der lokalen Schnittstelle, die Zotero ab Version 10 unter `http://localhost:23119/api/` anbietet, und braucht weder ein Konto bei zotero.org noch einen API-Schlüssel von dort. Es nutzt nur die Standardbibliothek von Python ab 3.11.
 
 Alle Befehle mit ihren Optionen beschreibt `man zotero-ordnen`. Die Manpage liegt unter `man/`, verknüpft wird sie mit `ln -s ~/Arbeitsmappe_Lokal/Code/zotero-ordnen/man/zotero-ordnen.1 ~/.local/share/man/man1/`.
 
@@ -19,12 +19,14 @@ python3 zotero_ordnen.py umsortieren [--ausfuehrlich]
 python3 zotero_ordnen.py umsortieren --schreiben
 python3 zotero_ordnen.py aufraeumen
 python3 zotero_ordnen.py aufraeumen --schreiben
+python3 zotero_ordnen.py einlegen DATEI ... [--sammlung NAME] [--zusammen] [--kennung DOI|ISBN] [--ohne-aufbereitung]
+python3 zotero_ordnen.py einlegen --schreiben DATEI ... [--behalten]
 python3 zotero_ordnen.py importieren [--tabelle DATEI]
 python3 zotero_ordnen.py importieren --schreiben [--grenze N] [--verkleinern-ab MB] [--dpi N] [--hoechstens MB]
 python3 zotero_ordnen.py eingang [--schreiben]
 python3 zotero_ordnen.py anhaengen [--ordner DIR] [--schreiben] [--aufraeumen]
-python3 zotero_ordnen.py aufbereiten [--ab MB] [--dpi N] [--ohne-texterkennung] [--erneut] [--probe N]
-python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--dpi N] [--ohne-texterkennung] [--erneut]
+python3 zotero_ordnen.py aufbereiten [--ab MB] [--je-seite KB] [--dpi N] [--ohne-texterkennung] [--erneut] [--probe N]
+python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--je-seite KB] [--dpi N] [--ohne-texterkennung] [--erneut]
 python3 zotero_ordnen.py katalog [--tabelle DATEI] [--ausgabe DATEI] [--datenbank NAME] [--link URL]
 python3 zotero_ordnen.py abgleich ORDNER ... [--flach ORDNER] [--bericht DATEI] [--loeschen]
 python3 zotero_ordnen.py extra MUSTER [--schreiben]
@@ -33,6 +35,22 @@ python3 zotero_ordnen.py extra MUSTER [--schreiben]
 Ohne `--schreiben` ist jeder Befehl ein Probelauf und ändert nichts. `sammlungen` legt alle Sammlungen aus dem Plan an, die es noch nicht gibt, Elternsammlungen vor ihren Untersammlungen. `umsortieren` fügt jedem Eintrag die Zielsammlungen hinzu, die sich aus seinen bisherigen Sammlungen oder aus einer Einzelregel ergeben. Bisherige Sammlungen entfernt es nicht. `umsortieren` bricht ab, solange Zielsammlungen fehlen. `aufraeumen` löscht alle Sammlungen, deren Pfad nicht unter `struktur` steht, Untersammlungen vor ihren Eltern. Die Einträge bleiben erhalten. Vorher prüft der Befehl, ob jeder Eintrag aus diesen Sammlungen auch in einer Sammlung des Plans liegt. Fehlt das bei auch nur einem Eintrag, löscht er nichts und nennt die betroffenen Titel.
 
 Jede Änderung eines Eintrags geht mit `If-Unmodified-Since-Version` an Zotero. Hat sich ein Eintrag seit dem Lesen geändert, lehnt Zotero die Änderung ab, und das Programm hält an.
+
+## Einlegen
+
+`einlegen` legt zu heruntergeladenen PDFs neue Einträge an, ohne dass der Zotero Connector im Browser nötig ist. Jede Datei gilt als eigener Titel. Mit `--zusammen` werden alle genannten Dateien in dieser Reihenfolge zu einem Titel zusammengefügt, etwa die Kapitel eines Buchs.
+
+Die DOI oder ISBN sucht das Programm im Dateinamen und auf den ersten sechs Seiten. Angaben zu einer DOI holt es über `https://doi.org/` bei der Stelle, die sie vergeben hat, Angaben zu einer ISBN über die SRU-Schnittstelle des K10plus. Dort haben elektronische Ausgaben Vorrang. Ein Fund gilt nur, wenn sein Titel am Anfang des Dokuments oder im Dateinamen steht, weil im Text oft auch Kennungen zitierter Werke vorkommen. Findet sich nichts Sicheres, lässt das Programm die Datei aus und nennt den Grund. `--kennung` gibt die DOI oder ISBN für einen Titel vor. Passt der Titel dann nicht zum Dokument, steht ein Hinweis in der Ausgabe.
+
+Liegt die Datei schon in Zotero oder gibt es einen Eintrag mit derselben DOI, derselben ISBN oder demselben Titel, der schon eine Datei hat, legt das Programm nichts an. Hat der vorhandene Eintrag noch keine Datei, hängt es die Datei dort an. Ein gleicher Titel mit anderem Jahr gilt als andere Auflage.
+
+Scans ohne brauchbaren Text bekommen vor dem Einlegen eine Textschicht. PDFs ab 5 MB, die zugleich mindestens 100 KB je Seite brauchen, werden verkleinert, nach denselben Regeln wie bei `aufbereiten`. `--ohne-aufbereitung` schaltet beides ab. Ziel ist die Sammlung unter `--sammlung`, angegeben als ganzer Pfad oder als letzter Teil, sofern er eindeutig ist, sonst die Eingangssammlung.
+
+Ohne `--schreiben` zeigt der Befehl nur, was er tun würde. Mit `--schreiben` legt er Eintrag und Anhang an und danach die eingelegten Ausgangsdateien mit `gio trash` in den Papierkorb. `--behalten` lässt sie liegen. Scheitert das Hochladen, nimmt das Programm den eben angelegten Eintrag zurück, und die Datei bleibt, wo sie ist.
+
+```
+zotero-ordnen einlegen --sammlung "Methoden und Statistik" --zusammen --kennung 978-3-16-148410-0 Kapitel*.pdf
+```
 
 ## Import
 
@@ -52,7 +70,7 @@ Vor dem Import berechnet das Programm für jede Datei die MD5-Prüfsumme und üb
 
 ## Aufbereiten
 
-`aufbereiten` sucht alle PDF-Anhänge mit gespeicherter Datei, die auf den ersten sechs Seiten weniger als 300 Zeichen Text haben oder mindestens 80 MB groß sind (`--ab`). Scans ohne Text bekommen mit `ocrmypdf` (Deutsch und Englisch, `--skip-text`) eine Textschicht. Danach lassen sie sich durchsuchen, und „Metadaten abrufen“ in Zotero findet eher etwas. Große Dateien rechnet Ghostscript neu, Bilder in Farbe und Graustufen mit 200 dpi (`--dpi`), Strichbilder mit mindestens 300 dpi. Text und Textschicht bleiben erhalten. Ein verkleinertes Ergebnis wird nur genommen, wenn es höchstens zwei Drittel so groß ist und laut `pdfinfo` dieselbe Seitenzahl hat, eine Texterkennung nur bei gleicher Seitenzahl, höchstens doppelter Größe (mindestens 20 MB Spielraum) und genug Text im ganzen Dokument, nämlich 100 Zeichen je Seite, höchstens 1000. Das ganze Dokument zählt, weil Umschlag, Vakat und Titelei die ersten Seiten eines Buchs oft fast leer lassen.
+`aufbereiten` sucht alle PDF-Anhänge mit gespeicherter Datei, die zur Hälfte oder mehr aus Scans ohne brauchbaren Text bestehen oder mindestens 80 MB groß sind (`--ab`). Mit `--je-seite KB` werden nur solche verkleinert, die im Schnitt mindestens so viel je Seite brauchen. Dicke Bücher mit kleinen Seiten bleiben dann, wie sie sind. Als Scan ohne brauchbaren Text zählt eine Seite mit weniger als 200 Zeichen und einem Bild von mindestens einer halben Million Pixel. Geprüft wird das ganze Dokument, damit ein Deckblatt mit Text oder ein Vermerk des Archivs auf jeder Seite nicht täuscht. Solche Scans bekommen mit `ocrmypdf` (Deutsch und Englisch) eine Textschicht. Seiten mit eigenem Text bleiben dabei unberührt (`--skip-text`). Steht auf den meisten Scans ein Vermerk als Text, läuft `ocrmypdf` mit `--redo-ocr` und erkennt den Text im Bild trotzdem. Danach lassen sie sich durchsuchen, und „Metadaten abrufen“ in Zotero findet eher etwas. Große Dateien rechnet Ghostscript neu, Bilder in Farbe und Graustufen mit 200 dpi (`--dpi`), Strichbilder mit mindestens 300 dpi. Text und Textschicht bleiben erhalten. Ein verkleinertes Ergebnis wird nur genommen, wenn es höchstens zwei Drittel so groß ist und laut `pdfinfo` dieselbe Seitenzahl hat, eine Texterkennung nur bei gleicher Seitenzahl, höchstens doppelter Größe (mindestens 20 MB Spielraum) und genug Text im ganzen Dokument, nämlich 100 Zeichen je Seite, höchstens 1000, und wenn danach nicht mehr die Hälfte der Seiten ohne Text ist. Beim Verkleinern müssen mindestens 95 Prozent des Textes erhalten bleiben. Das ganze Dokument zählt, weil Umschlag, Vakat und Titelei die ersten Seiten eines Buchs oft fast leer lassen.
 
 Scheitert die Texterkennung, versucht das Programm weitere Wege. Bei `InputFileError`, meist ein verschlüsseltes E-Book, entschlüsselt `qpdf --decrypt` die Datei, sofern sie kein Benutzerpasswort hat. Bei anderen Fehlern von `ocrmypdf`, etwa nicht unterstützten Bildformaten oder beschädigten Streams, rechnet `pdftoppm` jede Seite als Graustufen-JPEG mit 250 dpi neu (oder `--dpi`, wenn höher), `img2pdf` setzt die Seiten wieder zusammen, und die Texterkennung läuft auf dem Ergebnis. Kommt kaum Text heraus und ist das Tesseract-Modell `frk` installiert (Paket `tesseract-ocr-frk`), folgt ein Versuch mit Fraktur. Was dann immer noch scheitert, steht mit Schlüssel, Prüfsumme, Schritt und Grund in `~/.local/state/zotero-aufraeumen/aufbereiten_verworfen.tsv` und wird bei späteren Läufen übersprungen, solange sich die Datei nicht ändert. Das gilt ebenso für Dateien, die sich nicht verkleinern ließen. `--erneut` nimmt auch die verworfenen Dateien wieder auf.
 
@@ -60,7 +78,7 @@ Ohne weitere Angabe listet der Befehl nur, was er tun würde. `--probe N` rechne
 
 `importieren --verkleinern-ab MB` verkleinert PDFs ab der angegebenen Größe schon vor dem Hochladen. Das hilft bei Dateien, an denen das Hochladen über die lokale Schnittstelle scheitert.
 
-Gebraucht werden `gs` (ghostscript), `pdfinfo` und `pdftotext` (poppler-utils) sowie für die Texterkennung `ocrmypdf` mit den Sprachdaten `tesseract-ocr-deu`. Für die Auswege kommen `qpdf`, `pdftoppm` (poppler-utils), `img2pdf` (als Python-Modul oder Befehl) und wahlweise `tesseract-ocr-frk` hinzu. Fehlt eines davon, entfällt nur der jeweilige Ausweg.
+Gebraucht werden `gs` (ghostscript), `pdfinfo`, `pdftotext` und `pdfimages` (poppler-utils) sowie für die Texterkennung `ocrmypdf` mit den Sprachdaten `tesseract-ocr-deu`. Für die Auswege kommen `qpdf`, `pdftoppm` (poppler-utils), `img2pdf` (als Python-Modul oder Befehl) und wahlweise `tesseract-ocr-frk` hinzu. Fehlt eines davon, entfällt nur der jeweilige Ausweg.
 
 ## Katalog
 
@@ -131,11 +149,11 @@ Zotero synchronisiert auf zwei getrennten Wegen. Einträge, Sammlungen, Notizen 
 
 Einstellungen und Plugins synchronisiert Zotero nicht, sie werden auf jedem Rechner von Hand gesetzt. Für eine Bibliothek mit wenigen, selbst vergebenen Tags werden die automatischen Tags abgeschaltet: unter Einstellungen, Allgemein, Verschiedenes „Automatisch Tags aus Schlüsselwörtern und Schlagwörtern erstellen“, unter Allgemein, Gruppen das Mitnehmen von Tags beim Kopieren zwischen Bibliotheken und in der Tag-Auswahl „Automatische Tags anzeigen“.
 
-Neue Literatur aus einer Bibliothek kommt so herein: Den Eintrag legt der Zotero Connector im Browser an, das PDF wird heruntergeladen, danach hängt `anhaengen --schreiben --aufraeumen` es per ISBN oder DOI an, und `eingang --schreiben` legt alles ohne Sammlung in die Eingangssammlung.
+Neue Literatur aus einer Bibliothek kommt auf zwei Wegen herein. Entweder wird nur das PDF heruntergeladen, und `einlegen --schreiben` legt Eintrag und Datei an. Oder den Eintrag legt der Zotero Connector im Browser an, das PDF wird heruntergeladen, danach hängt `anhaengen --schreiben --aufraeumen` es per ISBN oder DOI an, und `eingang --schreiben` legt alles ohne Sammlung in die Eingangssammlung.
 
 ## Grenzen
 
-Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht, mit einer Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat. `aufraeumen` löscht Sammlungen, nie die Einträge darin. `abgleich --loeschen` löscht Dateien außerhalb von Zotero, nie etwas in der Bibliothek.
+Das Programm arbeitet nur mit „Meine Bibliothek“ (`users/0`), nicht mit Gruppenbibliotheken. Einträge löscht es nicht, mit zwei Ausnahmen: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat, und Einträge, die `einlegen` im selben Lauf angelegt hat und deren Datei sich nicht hochladen ließ. `aufraeumen` löscht Sammlungen, nie die Einträge darin. `abgleich --loeschen` löscht Dateien außerhalb von Zotero, nie etwas in der Bibliothek.
 
 ## Lizenz
 

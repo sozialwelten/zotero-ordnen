@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """zotero-ordnen: Sammlungen einer Zotero-Bibliothek nach einem Plan anlegen,
-Einträge umsortieren, alte Sammlungen entfernen, Dateien importieren, PDFs aufbereiten,
+Einträge umsortieren, alte Sammlungen entfernen, neue Titel einlegen, Dateien importieren, PDFs aufbereiten,
 Literaturlisten gegen einen Bibliothekskatalog im K10plus prüfen, Ordner gegen die
 Bibliothek abgleichen und Vermerke im Feld Extra entfernen.
 
@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unicodedata
 import urllib.error
@@ -451,13 +452,15 @@ def pdf_verkleinern(quelle, ziel, dpi):
     s_alt, s_neu = seitenzahl(quelle), seitenzahl(ziel)
     if s_alt != s_neu:
         return False, f"Seitenzahl weicht ab ({s_alt} statt {s_neu})"
+    if sum(seitentexte(ziel)) < 0.95 * sum(seitentexte(quelle)):
+        return False, "beim Verkleinern ging Text verloren"
     return True, ""
 
 
 def werkzeuge_pruefen(*namen):
     fehlt = [n for n in namen if not shutil.which(n)]
     if fehlt:
-        sys.exit("Es fehlen: " + ", ".join(fehlt) + ". Pakete: ghostscript, poppler-utils.")
+        sys.exit("Es fehlen: " + ", ".join(fehlt) + ". Pakete: ghostscript, poppler-utils, ocrmypdf.")
 
 
 def speicherdatei(key, data):
@@ -488,10 +491,48 @@ def hat_text(pfad, seiten=6, mindestens=300):
     return len(re.sub(r"\s", "", t)) >= mindestens
 
 
-def _ocrmypdf(quelle, ziel, sprachen):
+def seitentexte(pfad):
+    """Zahl der Zeichen ohne Leerraum je Seite."""
+    try:
+        t = subprocess.run(["pdftotext", "-q", str(pfad), "-"], capture_output=True, text=True,
+                           errors="replace", timeout=300).stdout
+    except subprocess.TimeoutExpired:
+        return []
+    return [len(re.sub(r"\s", "", s)) for s in t.split("\f")[:-1]]
+
+
+def scan_ohne_text(pfad, arm=200):
+    """Prüft im ganzen Dokument, ob mindestens die Hälfte der Seiten Scans ohne brauchbaren Text
+    sind. Ein Deckblatt mit Text oder ein Vermerk des Archivs auf jeder Seite täuscht so nicht.
+    Als Scan zählt eine Seite mit weniger als „arm“ Zeichen und Bildern von zusammen mindestens
+    einer halben Million Pixel. Gibt "" zurück oder die Betriebsart für ocrmypdf."""
+    texte = seitentexte(pfad)
+    duenn = {nr for nr, n in enumerate(texte, 1) if n < arm}
+    if not texte or len(duenn) * 2 < len(texte):
+        return ""
+    try:
+        liste = subprocess.run(["pdfimages", "-list", str(pfad)], capture_output=True, text=True,
+                               errors="replace", timeout=300).stdout
+    except subprocess.TimeoutExpired:
+        liste = ""
+    pixel = Counter()
+    for zeile in liste.splitlines()[2:]:
+        w = zeile.split()
+        if len(w) > 4 and w[0].isdigit() and w[3].isdigit() and w[4].isdigit():
+            pixel[int(w[0])] += int(w[3]) * int(w[4])
+    scans = {nr for nr in duenn if pixel[nr] >= 500_000}
+    if len(scans) * 2 < len(texte):
+        # keine Seitenbilder: nur wenn das Dokument so gut wie gar keinen Text hat
+        return "--skip-text" if sum(texte) < 20 * len(texte) else ""
+    # --skip-text ließe Seiten aus, auf denen nur ein Vermerk als Text steht
+    mit_vermerk = sum(1 for nr in scans if texte[nr - 1])
+    return "--redo-ocr" if mit_vermerk * 2 >= len(scans) else "--skip-text"
+
+
+def _ocrmypdf(quelle, ziel, sprachen, art="--skip-text"):
     """Ein Lauf von ocrmypdf. Gibt None oder die letzte Fehlerzeile zurück."""
     tmp = ziel.with_suffix(".teil")
-    lauf = subprocess.run(["ocrmypdf", "-q", "-l", sprachen, "--skip-text", "--output-type", "pdf",
+    lauf = subprocess.run(["ocrmypdf", "-q", "-l", sprachen, art, "--output-type", "pdf",
                            "--optimize", "1", str(quelle), str(tmp)], capture_output=True, text=True)
     if lauf.returncode != 0 or not tmp.exists():
         tmp.unlink(missing_ok=True)
@@ -575,9 +616,12 @@ def pdf_texterkennung(quelle, ziel, dpi=250):
             return f"zu groß nach der Texterkennung ({datei.stat().st_size / 1e6:.0f} MB)"
         if not hat_text(datei, seiten=None, mindestens=100 * min(s_alt or 1, 10)):
             return "auch nach der Texterkennung kaum Text"
+        if scan_ohne_text(datei):
+            return "auch nach der Texterkennung kaum Text auf den meisten Seiten"
         return None
 
     gruende = []
+    betriebsart = scan_ohne_text(quelle) or "--skip-text"
     versuche = [("Texterkennung", quelle, "deu+eng")]
     if ziel.exists():
         if not pruefen(ziel):
@@ -597,7 +641,8 @@ def pdf_texterkennung(quelle, ziel, dpi=250):
             if f2:
                 gruende.append(f"neu rastern: {f2}")
                 continue
-        fehler = _ocrmypdf(eingabe, ziel, sprachen)
+        fehler = _ocrmypdf(eingabe, ziel, sprachen,
+                           "--skip-text" if "Neurastern" in weg else betriebsart)
         grund = f"ocrmypdf-Fehler: {fehler}" if fehler else pruefen(ziel)
         if not grund:
             aufraeumen()
@@ -644,8 +689,8 @@ def datei_ersetzen(z, key, alt_md5, pfad, name):
         return str(e.code if isinstance(e, SystemExit) else e)
 
 
-def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=False):
-    werkzeuge_pruefen("gs", "pdfinfo", "pdftotext", *(["ocrmypdf"] if texterkennung else []))
+def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=False, je_seite=0):
+    werkzeuge_pruefen("gs", "pdfinfo", "pdftotext", "pdfimages", *(["ocrmypdf"] if texterkennung else []))
     erledigt = set()
     if AUFBEREITET.exists():
         with open(AUFBEREITET, encoding="utf-8") as f:
@@ -663,8 +708,9 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
         pfad = speicherdatei(d["key"], d)
         if not pfad or pfad.suffix.lower() != ".pdf":
             continue
-        gross = pfad.stat().st_size >= ab_mb * 1e6
-        ocr = texterkennung and not hat_text(pfad)
+        gross = pfad.stat().st_size >= ab_mb * 1e6 and \
+            (not je_seite or pfad.stat().st_size >= je_seite * 1e3 * (seitenzahl(pfad) or 1))
+        ocr = texterkennung and bool(scan_ohne_text(pfad))
         if (gross or ocr) and verworfen:
             md5 = pruefsumme(pfad)
             gross = gross and (d["key"], md5, "verkleinern") not in verworfen
@@ -1317,6 +1363,444 @@ def befehl_extra(z, muster, schreiben):
     print(f"Geändert: {len(aenderungen)} Einträge. Alte Inhalte stehen in {EXTRA_PROTOKOLL}")
 
 
+CSL_TYP = {"article-journal": "journalArticle", "journal-article": "journalArticle", "book": "book",
+           "monograph": "book", "edited-book": "book", "chapter": "bookSection",
+           "book-chapter": "bookSection", "paper-conference": "conferencePaper",
+           "proceedings-article": "conferencePaper", "report": "report", "thesis": "thesis",
+           "dissertation": "thesis", "posted-content": "preprint", "article": "preprint"}
+SPRACHE = {"ger": "de", "eng": "en", "fre": "fr", "spa": "es", "ita": "it", "dut": "nl", "por": "pt"}
+KENNUNG_PERSON = {"aut": "author", "edt": "editor", "trl": "translator"}
+K10PLUS = "opac-de-627"
+UNNOETIG_GROSS = (5, 100)   # verkleinern ab so vielen MB und zugleich so vielen KB je Seite
+
+
+def _glatt(text):
+    """Nur Buchstaben und Ziffern, klein, Umlaute als Grundbuchstaben, für den Titelvergleich."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", text or ""))
+    return "".join(c for c in unicodedata.normalize("NFKD", text).lower() if c.isalnum())
+
+
+def _sauber(text):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", text or ""))).strip()
+
+
+def _name_richten(text):
+    """Namen, die ein Verlag in Großbuchstaben liefert, normal schreiben."""
+    return text.title() if len(text) > 3 and text.isupper() and "." not in text else text
+
+
+def _netz(url, kopf=None):
+    """Lädt eine Adresse. None heißt nicht gefunden, bei Störungen bricht das Programm ab."""
+    req = urllib.request.Request(url, headers={"User-Agent": f"{APP}/1.0", **(kopf or {})})
+    fehler = None
+    for versuch in (1, 2, 3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404, 406, 410):
+                return None
+            fehler = e.code
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            fehler = getattr(e, "reason", e)
+        if versuch < 3:
+            time.sleep(2 * versuch)
+    sys.exit(f"{urllib.parse.urlsplit(url).netloc} antwortet nicht ({fehler}). Nichts weiter geändert.")
+
+
+def angaben_zu_doi(doi):
+    """Angaben zu einer DOI als Zotero-Eintrag, über doi.org von der jeweiligen Vergabestelle."""
+    roh = _netz("https://doi.org/" + urllib.parse.quote(doi, safe="/()"),
+                {"Accept": "application/vnd.citationstyles.csl+json"})
+    try:
+        c = json.loads(roh) if roh else None
+    except ValueError:
+        c = None
+    if not isinstance(c, dict):
+        return None
+
+    def eins(w):
+        return _sauber(str((w[0] if w else "") if isinstance(w, list) else (w or "")))
+
+    titel, unter = eins(c.get("title")), eins(c.get("subtitle"))
+    if not titel:
+        return None
+    if unter and _glatt(unter) not in _glatt(titel):
+        titel += (" " if titel[-1] in "?!:" else ": ") + unter
+    personen = []
+    for feld in ("author", "editor"):
+        for p in c.get(feld) or []:
+            if p.get("family"):
+                personen.append({"creatorType": feld, "lastName": _name_richten(_sauber(p["family"])),
+                                 "firstName": _name_richten(_sauber(p.get("given")))})
+            elif p.get("literal") or p.get("name"):
+                personen.append({"creatorType": feld, "name": _sauber(p.get("literal") or p["name"])})
+    datum = ""
+    for feld in ("published-print", "issued", "published-online"):
+        teile = [t for t in ((c.get(feld) or {}).get("date-parts") or [[]])[0] if t]
+        if teile:
+            datum = "-".join(f"{int(t):02d}" for t in teile)
+            break
+    behaelter = eins(c.get("container-title"))
+    typ = CSL_TYP.get(c.get("type"), "journalArticle" if behaelter else "document")
+    seiten = str(c.get("page") or c.get("article-number") or "").replace("–", "-")
+    e = {"itemType": typ, "title": titel, "creators": personen, "date": datum,
+         "language": c.get("language") or "", "url": f"https://doi.org/{doi}"}
+    if typ == "journalArticle":
+        e.update(publicationTitle=behaelter, volume=str(c.get("volume") or ""),
+                 issue=str(c.get("issue") or ""), pages=seiten, ISSN=eins(c.get("ISSN")), DOI=doi)
+    elif typ == "bookSection":
+        e.update(bookTitle=behaelter, pages=seiten, publisher=eins(c.get("publisher")),
+                 ISBN=eins(c.get("ISBN")), extra=f"DOI: {doi}")
+    elif typ == "conferencePaper":
+        e.update(proceedingsTitle=behaelter, pages=seiten, publisher=eins(c.get("publisher")), DOI=doi)
+    elif typ == "book":
+        e.update(publisher=eins(c.get("publisher")), ISBN=eins(c.get("ISBN")), extra=f"DOI: {doi}")
+    elif typ == "preprint":
+        e.update(repository=eins(c.get("publisher")), DOI=doi)
+    else:
+        e.update(extra=f"DOI: {doi}")
+    return {k: v for k, v in e.items() if v}
+
+
+def _marc_eintrag(rec, isbn):
+    """Buch aus einem MARC-Datensatz als Zotero-Eintrag."""
+    ohne_klammern = lambda t: re.sub(r"[\[\]]", "", t).strip(" ,:;/")
+    f = next(iter(_marc_felder(rec, "245")), None)
+    if f is None:
+        return None
+    titel, unter = _marc_sub(f, "a").strip(" /:"), _marc_sub(f, "b").strip(" /:")
+    personen = []
+    for tag in ("100", "700"):
+        for p in _marc_felder(rec, tag):
+            rollen = {(s.text or "").strip() for s in p.findall("m:subfield[@code='4']", MARC)}
+            art = next((KENNUNG_PERSON[r] for r in ("aut", "edt", "trl") if r in rollen), None)
+            art = art or ("author" if tag == "100" and not rollen else None)
+            nach, _, vor = _marc_sub(p, "a").strip(" ,").partition(",")
+            person = {"creatorType": art, "lastName": nach.strip(), "firstName": vor.strip()}
+            if art and nach and person not in personen:
+                personen.append(person)
+    if any(p["creatorType"] in ("author", "editor") for p in personen):
+        personen.sort(key=lambda p: ("author", "editor", "translator").index(p["creatorType"]))
+    ort = verlag = ""
+    for tag in ("264", "260"):
+        for v in _marc_felder(rec, tag):
+            orte = [ohne_klammern(s.text or "") for s in v.findall("m:subfield[@code='a']", MARC)]
+            ort = ort or ", ".join(o for o in orte if o)
+            verlage = [ohne_klammern(s.text or "") for s in v.findall("m:subfield[@code='b']", MARC)]
+            verlag = verlag or next((x for x in verlage if x), "")
+    nummern = []
+    for n in _marc_felder(rec, "020"):
+        nummern += [k for k in kennungen(_marc_sub(n, "a") + " " + _marc_sub(n, "9"))[0] if k not in nummern]
+    if isbn not in nummern:
+        nummern.insert(0, isbn)
+    umfang = next((_marc_sub(u, "a") for u in _marc_felder(rec, "300")), "")
+    seiten = max((int(x) for x in re.findall(r"(\d+)\s*(?:S\b|Seiten|p\b|pages)", umfang)), default=0)
+    sprache = next((_marc_sub(s, "a").split()[0] for s in _marc_felder(rec, "041") if _marc_sub(s, "a")), "") \
+        or _marc_kontroll(rec, "008")[35:38]
+    e = {"itemType": "book", "title": f"{titel}: {unter}" if unter else titel, "creators": personen,
+         "edition": ohne_klammern(next((_marc_sub(a, "a") for a in _marc_felder(rec, "250")), "")),
+         "place": ort, "publisher": verlag, "date": _marc_datensatz(rec)["jahr"], "ISBN": " ".join(nummern),
+         "numPages": str(seiten or ""), "language": SPRACHE.get(sprache, sprache if sprache.isalpha() else "")}
+    return {k: v for k, v in e.items() if v}
+
+
+def angaben_zu_isbn(isbn, datenbanken):
+    """Angaben zu einer ISBN aus dem K10plus, elektronische Ausgaben zuerst."""
+    for datenbank in dict.fromkeys(datenbanken):
+        for suche in (f"pica.isb={isbn}", f'pica.all="{isbn}"'):
+            q = urllib.parse.urlencode({"version": "1.1", "operation": "searchRetrieve", "maximumRecords": "10",
+                                        "recordSchema": "marcxml", "query": suche})
+            roh = _netz(f"{SRU}{datenbank}?{q}")
+            try:
+                saetze = list(ET.fromstring(roh).iter(f"{{{MARC['m']}}}record")) if roh else []
+            except ET.ParseError:
+                saetze = []
+            saetze.sort(key=lambda r: not _marc_kontroll(r, "007").startswith("cr"))
+            for rec in saetze:
+                e = _marc_eintrag(rec, isbn)
+                if e and e.get("creators"):
+                    return e
+    return None
+
+
+def isbn13(text):
+    """Eine ISBN-10 oder ISBN-13 als 13 Ziffern, sonst None. Die Prüfziffer muss stimmen."""
+    n = re.sub(r"[\s-]", "", text).upper()
+    if re.fullmatch(r"\d{9}[\dX]", n):
+        if sum((10 - i) * (10 if c == "X" else int(c)) for i, c in enumerate(n)) % 11:
+            return None
+        kern = "978" + n[:9]
+        return kern + str(-sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(kern)) % 10)
+    if re.fullmatch(r"97[89]\d{10}", n) and not sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(n)) % 10:
+        return n
+    return None
+
+
+def _doi_aus_namen(name):
+    m = re.match(r"(10\.\d{4,9})[_/](.+)", name)
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
+def _anfangstext(dateien, seiten=6):
+    aus = []
+    for p in dateien[:3]:
+        r = subprocess.run(["pdftotext", "-q", "-l", str(seiten), str(p), "-"], capture_output=True,
+                           text=True, errors="replace")
+        aus.append(r.stdout)
+    return "\n".join(aus)
+
+
+def angaben_finden(dateien, kennung, datenbanken):
+    """Sucht Angaben zu den Dateien. Gibt (Eintrag, Herkunft, Hinweis) zurück, der Eintrag ist
+    None, wenn nichts Sicheres zu finden war. Ohne vorgegebene Kennung gilt ein Fund nur, wenn
+    sein Titel am Anfang des Dokuments oder im Dateinamen steht."""
+    text = _anfangstext(dateien)
+    vergleich = _glatt(text) + " " + " ".join(_glatt(p.stem) for p in dateien)
+
+    def titel_passt(e):
+        haupt = _glatt(re.split(r"[:.?!–]\s", e["title"])[0])
+        return bool(haupt) and (haupt if len(haupt) >= 12 else _glatt(e["title"])[:40]) in vergleich
+
+    if kennung:
+        kennung = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|isbn:?\s*)", "", kennung.strip(), flags=re.I)
+        if kennung.startswith("10."):
+            e, herkunft = angaben_zu_doi(kennung), f"DOI {kennung}"
+        elif isbn13(kennung):
+            e, herkunft = angaben_zu_isbn(isbn13(kennung), datenbanken), f"ISBN {isbn13(kennung)}"
+        else:
+            return None, "", f"„{kennung}“ ist weder eine DOI noch eine gültige ISBN"
+        if not e:
+            return None, "", f"keine Angaben zu {herkunft}"
+        return e, herkunft, "" if titel_passt(e) else "Titel steht nicht am Anfang der Datei, bitte prüfen"
+    dois, isbns = [], []
+    for p in dateien:
+        doi = _doi_aus_namen(p.stem)
+        if doi:
+            dois.append(doi)
+        isbns += [isbn13(m) for m in re.findall(r"97[89](?:-?\d){10}", p.stem)]
+    for m in re.findall(r"10\.\d{4,9}/[^\s\"<>,;]+", text):
+        m = m.rstrip(".)]}")
+        if m.lower() not in [d.lower() for d in dois]:
+            dois.append(m)
+    isbns += [isbn13(m) for m in re.findall(r"97[89](?:[-– ]?\d){10}", text.replace("–", "-"))]
+    isbns = [i for i in dict.fromkeys(isbns) if i]
+    if not dois and not isbns:
+        return None, "", "keine DOI oder ISBN gefunden, mit --kennung angeben"
+    # eine ISBN im Dateinamen steht für das ganze Buch, eine DOI im Text oft für ein Zitat
+    im_namen = [i for i in isbns if any(i in re.sub(r"\D", "", p.stem) for p in dateien)]
+    versuche = [("ISBN", i) for i in im_namen] + [("DOI", d) for d in dois[:6]] + \
+        [("ISBN", i) for i in isbns[:4] if i not in im_namen]
+    for art, wert in versuche:
+        e = angaben_zu_doi(wert) if art == "DOI" else angaben_zu_isbn(wert, datenbanken)
+        if e and titel_passt(e):
+            return e, f"{art} {wert}", ""
+    return None, "", "Angaben passen nicht sicher zum Titel, mit --kennung angeben (geprüft: " + \
+        ", ".join(w for _, w in versuche[:4]) + ")"
+
+
+def dateiname_zu(e, endung=".pdf"):
+    personen = e.get("creators") or [{}]
+    art = [p for p in personen if p.get("creatorType") == personen[0].get("creatorType")]
+    name = (personen[0].get("lastName") or personen[0].get("name") or "ohne Namen") + \
+        (" u. a." if len(art) > 1 else "")
+    jahr = (re.search(r"\d{4}", e.get("date") or "") or [""])[0]
+    roh = " - ".join(t for t in (name, jahr, e["title"][:90].strip()) if t)
+    return re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|]', " ", roh)).strip(" .") + endung
+
+
+def sammlung_finden(pfade, name):
+    """Pfad einer Sammlung, angegeben als ganzer Pfad oder als eindeutiger letzter Teil."""
+    if name in pfade:
+        return name
+    treffer = [p for p in pfade if p.rsplit("/", 1)[-1].lower() == name.lower()]
+    if len(treffer) == 1:
+        return treffer[0]
+    sys.exit(f"Sammlung „{name}“ " + ("ist nicht eindeutig: " + ", ".join(treffer) if treffer else "gibt es nicht") + ".")
+
+
+def pdfs_zusammenfuegen(quellen, ziel):
+    """Fügt PDFs in der angegebenen Reihenfolge zusammen. Gibt None oder den Grund zurück."""
+    soll = sum(seitenzahl(q) or 0 for q in quellen)
+    for befehl in (["pdfunite", *map(str, quellen), str(ziel)],
+                   ["qpdf", "--empty", "--pages", *map(str, quellen), "--", str(ziel)]):
+        if shutil.which(befehl[0]):
+            subprocess.run(befehl, capture_output=True)
+            if ziel.exists() and soll and seitenzahl(ziel) == soll:
+                return None
+            ziel.unlink(missing_ok=True)
+    return "Zusammenfügen gescheitert"
+
+
+def _bestand(z):
+    """Vorhandene Einträge nach DOI, ISBN und Titel, dazu Prüfsummen und Einträge mit Datei."""
+    b = {"doi": {}, "isbn": {}, "titel": {}, "md5": {}, "mit_datei": set()}
+    for i in z.alle("items"):
+        d = i["data"]
+        if d.get("deleted"):
+            continue
+        if d["itemType"] == "attachment":
+            if d.get("md5"):
+                b["md5"][d["md5"]] = d
+            if d.get("parentItem") and d.get("contentType") in INHALTSTYP.values() and \
+                    d.get("linkMode") in ("imported_file", "imported_url"):
+                b["mit_datei"].add(d["parentItem"])
+        elif d["itemType"] not in OHNE_EIGENEN_EINTRAG:
+            _in_bestand(b, d)
+    return b
+
+
+def _titelschluessel(d):
+    namen = d.get("creators") or [{}]
+    return _glatt(d.get("title")), _glatt(namen[0].get("lastName") or namen[0].get("name"))
+
+
+def _in_bestand(b, d):
+    isbn, doi = kennungen(" ".join(str(d.get(f, "")) for f in ("DOI", "extra", "url")))
+    # die ISBN eines Kapitels ist die des Sammelbands und sagt nichts über das Kapitel
+    for k in (kennungen(d.get("ISBN"))[0] if d["itemType"] != "bookSection" else ()):
+        b["isbn"].setdefault(k, d)
+    for k in doi:
+        b["doi"].setdefault(k, d)
+    b["titel"].setdefault(_titelschluessel(d), d)
+
+
+def _vorhanden(b, e):
+    doi = kennungen(" ".join(str(e.get(f, "")) for f in ("DOI", "extra")))[1]
+    isbn = kennungen(e.get("ISBN"))[0] if e["itemType"] != "bookSection" else ()
+    alt = next((b["doi"][k] for k in doi if k in b["doi"]), None) or \
+        next((b["isbn"][k] for k in isbn if k in b["isbn"]), None)
+    if alt:
+        return alt
+    # nur der Titel stimmt: bei anderem Jahr ist es eher eine andere Auflage
+    jahr = lambda d: int((re.search(r"\d{4}", d.get("date") or "") or ["0"])[0])
+    alt = b["titel"].get(_titelschluessel(e))
+    if alt and jahr(alt) and jahr(e) and abs(jahr(alt) - jahr(e)) > (e["itemType"] == "journalArticle"):
+        print(f"  Hinweis: gleicher Titel mit Jahr {jahr(alt)} liegt schon in Zotero")
+        return None
+    return alt
+
+
+def _umfang(byte):
+    return f"{byte / 1e6:.1f} MB" if byte >= 1e6 else f"{byte / 1e3:.0f} KB"
+
+
+def befehl_einlegen(z, plan, dateien, sammlung, zusammen, kennung, ohne_aufbereitung, behalten, schreiben):
+    werkzeuge_pruefen("pdfinfo", "pdftotext", "pdfimages")
+    for p in dateien:
+        if not p.is_file():
+            sys.exit(f"Datei nicht gefunden: {p}")
+        if p.suffix.lower() != ".pdf" or not seitenzahl(p):
+            sys.exit(f"Keine lesbare PDF: {p}")
+    gruppen = [dateien] if zusammen else [[p] for p in dateien]
+    if kennung and len(gruppen) > 1:
+        sys.exit("--kennung gilt für einen Titel. Mehrere Dateien eines Titels mit --zusammen einlegen, "
+                 "verschiedene Titel einzeln.")
+    pfade = sammlungsbaum(z)
+    ziel = sammlung_finden(pfade, sammlung or plan.get("eingang", "99 Eingang"))
+    datenbanken = [K10PLUS] + [d for d in [plan.get("katalog", {}).get("datenbank")] if d]
+    bestand = _bestand(z)
+    if schreiben:
+        z.anmelden()
+    zaehler, weg = Counter(), []
+    for gruppe in gruppen:
+        print(gruppe[0].name + (f" und {len(gruppe) - 1} weitere" if len(gruppe) > 1 else ""))
+        schon = next((bestand["md5"][m] for m in map(pruefsumme, gruppe) if m in bestand["md5"]), None)
+        if schon:
+            print("  liegt schon in Zotero, ausgelassen")
+            zaehler["schon da"] += 1
+            continue
+        e, herkunft, hinweis = angaben_finden(gruppe, kennung, datenbanken)
+        if not e:
+            print(f"  AUSGELASSEN: {hinweis}")
+            zaehler["ausgelassen"] += 1
+            continue
+        namen = ", ".join(p.get("lastName") or p.get("name", "") for p in e.get("creators", [])[:4])
+        print(f"  {namen} {(e.get('date') or '')[:4]}: {e['title']}\n  {e['itemType']}, Angaben aus {herkunft}"
+              + (f". {hinweis}" if hinweis else ""))
+        alt = _vorhanden(bestand, e)
+        if alt and alt["key"] in bestand["mit_datei"]:
+            print(f"  Eintrag mit Datei schon vorhanden: {(alt.get('title') or '')[:70]}, ausgelassen")
+            zaehler["schon da"] += 1
+            continue
+        with tempfile.TemporaryDirectory(prefix="zotero-ordnen-") as t:
+            ordner = Path(t)
+            datei, schritte = gruppe[0], []
+            if len(gruppe) > 1:
+                datei = ordner / "zusammen.pdf"
+                fehler = pdfs_zusammenfuegen(gruppe, datei)
+                if fehler:
+                    print(f"  AUSGELASSEN: {fehler}")
+                    zaehler["ausgelassen"] += 1
+                    continue
+                schritte.append(f"{len(gruppe)} Teile zusammengefügt" if schreiben else f"{len(gruppe)} Teile zusammenfügen")
+            seiten, groesse = seitenzahl(datei), datei.stat().st_size
+            ocr = not ohne_aufbereitung and bool(scan_ohne_text(datei))
+            gross = not ohne_aufbereitung and groesse >= UNNOETIG_GROSS[0] * 1e6 and \
+                groesse >= UNNOETIG_GROSS[1] * 1e3 * seiten
+            if not schreiben:
+                schritte += ["Text erkennen"] * ocr + ["verkleinern"] * gross
+            else:
+                if ocr and not shutil.which("ocrmypdf"):
+                    schritte.append("OHNE Texterkennung, ocrmypdf fehlt")
+                elif ocr:
+                    ok, grund, _ = pdf_texterkennung(datei, ordner / "ocr.pdf")
+                    datei = ordner / "ocr.pdf" if ok else datei
+                    schritte.append("Text erkannt" if ok else f"keine Texterkennung ({grund})")
+                if gross and shutil.which("gs"):
+                    ok, grund = pdf_verkleinern(datei, ordner / "klein.pdf", 200)
+                    datei = ordner / "klein.pdf" if ok else datei
+                    schritte.append("verkleinert" if ok else f"nicht verkleinert ({grund})")
+            neu_gross = datei.stat().st_size
+            print(f"  {seiten} Seiten, {_umfang(groesse)}" + (f" -> {_umfang(neu_gross)}" if neu_gross != groesse else "")
+                  + (", " + ", ".join(schritte) if schritte else ""))
+            print("  " + ("hängt die Datei an den vorhandenen Eintrag ohne Datei" if alt else f"nach {ziel}"))
+            if not schreiben:
+                zaehler["einzulegen"] += 1
+                continue
+            if alt:
+                eltern, neu = alt["key"], False
+                if sammlung and pfade[ziel] not in alt.get("collections", []):
+                    z.anfrage("PATCH", f"{BIB}/items/{eltern}", {"collections": [*alt.get("collections", []), pfade[ziel]]},
+                              {"If-Unmodified-Since-Version": str(alt["version"])})
+            else:
+                antwort = z.anfrage("POST", f"{BIB}/items", [{**e, "collections": [pfade[ziel]], "tags": [], "relations": {}}])
+                eltern, neu = antwort.get("success", {}).get("0"), True
+                if not eltern:
+                    print(f"  FEHLER beim Anlegen: {antwort.get('failed')}")
+                    zaehler["Fehler"] += 1
+                    continue
+            name = dateiname_zu(e)
+            antwort = z.anfrage("POST", f"{BIB}/items", [{
+                "itemType": "attachment", "parentItem": eltern, "linkMode": "imported_file", "title": "PDF",
+                "contentType": "application/pdf", "charset": "", "filename": name, "tags": [], "relations": {}, "note": ""}])
+            key = antwort.get("success", {}).get("0")
+            md5 = pruefsumme(datei)
+            fehler = anhang_mit_datei(z, key, datei, md5, name) if key else str(antwort.get("failed"))
+            if fehler:
+                if key:
+                    eintrag_loeschen(z, key, name)
+                if neu:
+                    eintrag_loeschen(z, eltern, name)
+                print(f"  FEHLER beim Anhängen, nichts angelegt: {fehler}")
+                zaehler["Fehler"] += 1
+                continue
+            eintrag = alt or {**e, "key": eltern}
+            _in_bestand(bestand, eintrag)
+            bestand["mit_datei"].add(eltern)
+            bestand["md5"][md5] = eintrag
+            print(f"  eingelegt als {name}")
+            zaehler["eingelegt"] += 1
+            weg += gruppe
+    print("Zusammen: " + (", ".join(f"{n} {was}" for was, n in zaehler.items()) or "nichts"))
+    if not schreiben:
+        print("Probelauf, nichts geändert. Mit --schreiben einlegen.")
+    elif weg and not behalten:
+        geschafft = sum(1 for p in weg if shutil.which("gio") and
+                        subprocess.run(["gio", "trash", str(p)]).returncode == 0)
+        print(f"Im Papierkorb: {geschafft} von {len(weg)} eingelegten Dateien.")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="zotero-ordnen", description=__doc__.split("\n")[0])
     parser.add_argument("--plan", type=Path, default=PLAN, help=f"Plandatei (Standard: {PLAN})")
@@ -1334,6 +1818,14 @@ def main():
     h.add_argument("--ordner", type=Path, default=Path.home() / "Downloads")
     h.add_argument("--schreiben", action="store_true")
     h.add_argument("--aufraeumen", action="store_true", help="angehängte Dateien danach in den Papierkorb")
+    n = unter.add_parser("einlegen", help="PDFs mit Angaben zu DOI oder ISBN als neue Einträge einlegen")
+    n.add_argument("datei", type=Path, nargs="+", help="PDF-Dateien, jede ein eigener Titel")
+    n.add_argument("--sammlung", help="Zielsammlung, als Pfad oder eindeutiger letzter Teil (Standard: Eingang)")
+    n.add_argument("--zusammen", action="store_true", help="alle Dateien in dieser Reihenfolge zu einem Titel zusammenfügen")
+    n.add_argument("--kennung", help="DOI oder ISBN, wenn sie nicht in der Datei steht")
+    n.add_argument("--ohne-aufbereitung", action="store_true", help="weder Texterkennung noch Verkleinern")
+    n.add_argument("--behalten", action="store_true", help="eingelegte Dateien nicht in den Papierkorb legen")
+    n.add_argument("--schreiben", action="store_true")
     i = unter.add_parser("importieren", help="Dateien nach der Einteilungstabelle als Anhänge importieren")
     i.add_argument("--tabelle", type=Path, default=TABELLE, help=f"Einteilung (Standard: {TABELLE})")
     i.add_argument("--schreiben", action="store_true")
@@ -1345,6 +1837,8 @@ def main():
                    help="Dateien über dieser Größe auslassen und auflisten")
     v = unter.add_parser("aufbereiten", help="Scans mit Texterkennung versehen und große PDFs verkleinern")
     v.add_argument("--ab", type=int, default=80, metavar="MB", help="verkleinern ab dieser Größe (Standard 80 MB)")
+    v.add_argument("--je-seite", type=int, default=0, metavar="KB",
+                   help="nur verkleinern, was im Schnitt mindestens so viel je Seite braucht")
     v.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
     v.add_argument("--ohne-texterkennung", action="store_true", help="nur verkleinern")
     v.add_argument("--probe", type=int, default=0, metavar="N", help="die ersten N nur zur Ansicht rechnen")
@@ -1382,12 +1876,15 @@ def main():
         befehl_eingang(z, plan, args.schreiben)
     elif args.befehl == "anhaengen":
         befehl_anhaengen(z, args.ordner, args.schreiben, args.aufraeumen)
+    elif args.befehl == "einlegen":
+        befehl_einlegen(z, plan, args.datei, args.sammlung, args.zusammen, args.kennung,
+                        args.ohne_aufbereitung, args.behalten, args.schreiben)
     elif args.befehl == "importieren":
         befehl_importieren(z, args.tabelle, args.schreiben, args.grenze, args.verkleinern_ab, args.dpi,
                            args.hoechstens)
     elif args.befehl == "aufbereiten":
         befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben,
-                           args.erneut)
+                           args.erneut, args.je_seite)
     elif args.befehl == "extra":
         befehl_extra(z, args.muster, args.schreiben)
     elif args.befehl == "katalog":

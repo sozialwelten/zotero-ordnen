@@ -46,6 +46,27 @@ legt alle Einträge ohne Sammlung in „99 Eingang“, einen anderen Namen setzt
 im Plan.
 .SS Dateien hinein
 .TP
+.B einlegen \fIDATEI\fR … [\fB\-\-sammlung\fR \fINAME\fR] [\fB\-\-zusammen\fR] [\fB\-\-kennung\fR \fIDOI\fR|\fIISBN\fR] [\fB\-\-ohne\-aufbereitung\fR] [\fB\-\-behalten\fR] [\fB\-\-schreiben\fR]
+legt zu heruntergeladenen PDFs neue Einträge an. DOI oder ISBN stehen im
+Dateinamen, auf den ersten sechs Seiten oder in
+.BR \-\-kennung ,
+die Angaben kommen von
+.B https://doi.org/
+oder aus dem K10plus. Ein Fund gilt nur, wenn sein Titel am Anfang des
+Dokuments oder im Dateinamen steht, sonst bleibt die Datei aus. Was mit Datei
+schon in Zotero liegt, wird ausgelassen, ein Eintrag ohne Datei bekommt sie.
+Scans erhalten eine Textschicht, PDFs ab 5 MB und 100 KB je Seite werden
+verkleinert, beides entfällt mit
+.BR \-\-ohne\-aufbereitung .
+.B \-\-zusammen
+fügt alle Dateien in dieser Reihenfolge zu einem Titel zusammen.
+.B \-\-sammlung
+nennt das Ziel als Pfad oder eindeutigen letzten Teil, Standard ist die
+Eingangssammlung. Eingelegte Dateien kommen mit
+.B gio trash
+in den Papierkorb, außer mit
+.BR \-\-behalten .
+.TP
 .B anhaengen \fR[\fB\-\-ordner\fR \fIORDNER\fR] [\fB\-\-schreiben\fR] [\fB\-\-aufraeumen\fR]
 sucht in einem Ordner, Standard
 .BR ~/Downloads ,
@@ -72,9 +93,11 @@ lässt große Dateien aus,
 verkleinert vor dem Hochladen.
 .SS Dateien aufbereiten
 .TP
-.B aufbereiten \fR[\fB\-\-ab\fR \fIMB\fR] [\fB\-\-dpi\fR \fIN\fR] [\fB\-\-ohne\-texterkennung\fR] [\fB\-\-probe\fR \fIN\fR] [\fB\-\-erneut\fR] [\fB\-\-schreiben\fR]
-nimmt PDF-Anhänge mit weniger als 300 Zeichen Text auf den ersten sechs Seiten
-oder ab 80 MB. Scans bekommen mit
+.B aufbereiten \fR[\fB\-\-ab\fR \fIMB\fR] [\fB\-\-je\-seite\fR \fIKB\fR] [\fB\-\-dpi\fR \fIN\fR] [\fB\-\-ohne\-texterkennung\fR] [\fB\-\-probe\fR \fIN\fR] [\fB\-\-erneut\fR] [\fB\-\-schreiben\fR]
+nimmt PDF-Anhänge, die zur Hälfte oder mehr aus Scans ohne brauchbaren Text
+bestehen, und solche ab 80 MB, mit
+.B \-\-je\-seite
+nur, wenn sie im Schnitt mindestens so viel je Seite brauchen. Scans bekommen mit
 .B ocrmypdf
 eine Textschicht in Deutsch und Englisch, große Dateien rechnet Ghostscript
 mit 200 dpi neu. Ein Ergebnis gilt nur bei gleicher Seitenzahl und deutlichem
@@ -174,6 +197,7 @@ dass andere Anwendungen auf diesem Rechner mit Zotero kommunizieren. Vor dem
 ersten schreibenden Lauf bei geschlossenem Zotero
 .B zotero.sqlite
 sichern. Für
+.BR einlegen ,
 .B aufbereiten
 und
 .B importieren
@@ -181,6 +205,7 @@ werden je nach Weg
 .BR gs ,
 .BR pdfinfo ,
 .BR pdftotext ,
+.BR pdfimages ,
 .BR pdfunite ,
 .BR pdftoppm ,
 .BR ocrmypdf
@@ -190,9 +215,21 @@ mit tesseract-ocr-deu,
 und wahlweise tesseract-ocr-frk gebraucht. Fehlt eines, entfällt nur dieser
 Weg.
 .SH GRENZEN
-Nur „Meine Bibliothek“. Einträge löscht das Programm nicht, mit einer
-Ausnahme: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat.
+Nur „Meine Bibliothek“. Einträge löscht das Programm nicht, mit zwei
+Ausnahmen: Anhänge ohne Datei, die ein abgebrochener Import hinterlassen hat,
+und Einträge, die
+.B einlegen
+im selben Lauf angelegt hat und deren Datei sich nicht hochladen ließ.
 .SH BEISPIELE
+Kapitel eines Buchs zusammenfügen und als einen Titel einlegen:
+.PP
+.RS
+.nf
+zotero-ordnen einlegen \-\-sammlung "Methoden und Statistik" \-\-zusammen \e
+    \-\-kennung 978\-3\-16\-148410\-0 \-\-schreiben Kapitel*.pdf
+.fi
+.RE
+.PP
 Prüfvermerke wie „Seiten prüfen“ oder „Verlag prüfen (…)“ aus Extra
 entfernen, Herkunftsvermerke wie „ungeprüft“ stehen lassen:
 .PP
