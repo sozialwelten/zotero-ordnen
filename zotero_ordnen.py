@@ -154,8 +154,11 @@ def sammlungsbaum(z):
     return pfade
 
 
-def plan_laden(datei):
+def plan_laden(datei, noetig=True):
+    """Liest den Plan. Ohne Plan gelten leere Vorgaben, wenn der Befehl ihn nicht braucht."""
     if not datei.exists():
+        if not noetig:
+            return {}
         sys.exit(f"Plan nicht gefunden: {datei}")
     with open(datei, "rb") as f:
         return tomllib.load(f)
@@ -1864,7 +1867,7 @@ def main():
             parser.error("abgleich braucht mindestens einen Ordner")
         befehl_abgleich(args.ordner, args.flach, args.loeschen, args.bericht)
         return
-    plan = plan_laden(args.plan)
+    plan = plan_laden(args.plan, args.plan != PLAN or args.befehl in ("sammlungen", "umsortieren", "aufraeumen"))
     z = Zotero()
     if args.befehl == "sammlungen":
         befehl_sammlungen(z, plan, args.schreiben)

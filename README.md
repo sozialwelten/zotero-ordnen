@@ -98,7 +98,7 @@ link = "https://katalogplus.sub.uni-hamburg.de/vufind/Record/"
 
 ## Plan
 
-Standardort ist `~/.config/zotero-ordnen/plan.toml`, ein anderer Ort geht mit `--plan`. Sammlungen werden als Pfad mit `/` angegeben. Namen dürfen deshalb keinen Schrägstrich enthalten.
+Standardort ist `~/.config/zotero-ordnen/plan.toml`, ein anderer Ort geht mit `--plan`. Nötig ist der Plan nur für `sammlungen`, `umsortieren` und `aufraeumen`. Alle anderen Befehle laufen auch ohne ihn und nehmen dann ihre Vorgaben, etwa „99 Eingang“. Sammlungen werden als Pfad mit `/` angegeben. Namen dürfen deshalb keinen Schrägstrich enthalten.
 
 ```toml
 struktur = [
