@@ -93,7 +93,7 @@ lässt große Dateien aus,
 verkleinert vor dem Hochladen.
 .SS Dateien aufbereiten
 .TP
-.B aufbereiten \fR[\fB\-\-ab\fR \fIMB\fR] [\fB\-\-je\-seite\fR \fIKB\fR] [\fB\-\-dpi\fR \fIN\fR] [\fB\-\-ohne\-texterkennung\fR] [\fB\-\-probe\fR \fIN\fR] [\fB\-\-erneut\fR] [\fB\-\-schreiben\fR]
+.B aufbereiten \fR[\fB\-\-ab\fR \fIMB\fR] [\fB\-\-je\-seite\fR \fIKB\fR] [\fB\-\-dpi\fR \fIN\fR] [\fB\-\-ohne\-texterkennung\fR] [\fB\-\-probe\fR \fIN\fR] [\fB\-\-nur\fR \fISCHLÜSSEL\fR ...] [\fB\-\-erneut\fR] [\fB\-\-schreiben\fR]
 nimmt PDF-Anhänge, die zur Hälfte oder mehr aus Scans ohne brauchbaren Text
 bestehen, und solche ab 80 MB, mit
 .B \-\-je\-seite
@@ -106,6 +106,10 @@ Gewinn. Scheitert die Texterkennung, folgen Auswege über
 neu gerasterte Seiten und Fraktur. Was dann noch scheitert, wird vermerkt und
 später übersprungen, bis
 .BR \-\-erneut .
+Geprüfte Dateien merkt sich das Programm, spätere Läufe lesen nur neue und
+geänderte.
+.B \-\-nur
+beschränkt den Lauf auf Anhänge oder Einträge mit diesen Schlüsseln,
 .B \-\-probe
 rechnet die ersten N nur zur Ansicht,
 .B \-\-schreiben

@@ -25,8 +25,8 @@ python3 zotero_ordnen.py importieren [--tabelle DATEI]
 python3 zotero_ordnen.py importieren --schreiben [--grenze N] [--verkleinern-ab MB] [--dpi N] [--hoechstens MB]
 python3 zotero_ordnen.py eingang [--schreiben]
 python3 zotero_ordnen.py anhaengen [--ordner DIR] [--schreiben] [--aufraeumen]
-python3 zotero_ordnen.py aufbereiten [--ab MB] [--je-seite KB] [--dpi N] [--ohne-texterkennung] [--erneut] [--probe N]
-python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--je-seite KB] [--dpi N] [--ohne-texterkennung] [--erneut]
+python3 zotero_ordnen.py aufbereiten [--ab MB] [--je-seite KB] [--dpi N] [--ohne-texterkennung] [--erneut] [--nur SCHLÜSSEL ...] [--probe N]
+python3 zotero_ordnen.py aufbereiten --schreiben [--ab MB] [--je-seite KB] [--dpi N] [--ohne-texterkennung] [--erneut] [--nur SCHLÜSSEL ...]
 python3 zotero_ordnen.py katalog [--tabelle DATEI] [--ausgabe DATEI] [--datenbank NAME] [--link URL]
 python3 zotero_ordnen.py abgleich ORDNER ... [--flach ORDNER] [--bericht DATEI] [--loeschen]
 python3 zotero_ordnen.py extra MUSTER [--schreiben]
@@ -74,7 +74,7 @@ Vor dem Import berechnet das Programm für jede Datei die MD5-Prüfsumme und üb
 
 Scheitert die Texterkennung, versucht das Programm weitere Wege. Bei `InputFileError`, meist ein verschlüsseltes E-Book, entschlüsselt `qpdf --decrypt` die Datei, sofern sie kein Benutzerpasswort hat. Bei anderen Fehlern von `ocrmypdf`, etwa nicht unterstützten Bildformaten oder beschädigten Streams, rechnet `pdftoppm` jede Seite als Graustufen-JPEG mit 250 dpi neu (oder `--dpi`, wenn höher), `img2pdf` setzt die Seiten wieder zusammen, und die Texterkennung läuft auf dem Ergebnis. Kommt kaum Text heraus und ist das Tesseract-Modell `frk` installiert (Paket `tesseract-ocr-frk`), folgt ein Versuch mit Fraktur. Was dann immer noch scheitert, steht mit Schlüssel, Prüfsumme, Schritt und Grund in `~/.local/state/zotero-aufraeumen/aufbereiten_verworfen.tsv` und wird bei späteren Läufen übersprungen, solange sich die Datei nicht ändert. Das gilt ebenso für Dateien, die sich nicht verkleinern ließen. `--erneut` nimmt auch die verworfenen Dateien wieder auf.
 
-Ohne weitere Angabe listet der Befehl nur, was er tun würde. `--probe N` rechnet die ersten N Dateien nach `/tmp/zotero-ordnen/klein/`, ohne in Zotero etwas zu ändern. `--schreiben` bearbeitet alle und ersetzt die Datei des Anhangs über die lokale Schnittstelle (`If-Match` mit der alten Prüfsumme), schon gerechnete Dateien werden wiederverwendet. Jeder ersetzte Anhang kommt nach `~/.local/state/zotero-aufraeumen/aufbereitet.tsv` und wird beim nächsten Lauf übersprungen. Zotero lädt die neuen Dateien beim nächsten Abgleich hoch. `--ohne-texterkennung` verkleinert nur.
+Ohne weitere Angabe listet der Befehl nur, was er tun würde, mit dem Schlüssel jedes Anhangs. `--nur` beschränkt ihn auf einzelne Anhänge oder Einträge, angegeben mit diesem Schlüssel. Beim ersten Mal liest er jedes PDF ganz, mehrere gleichzeitig, und zeigt den Fortschritt. Das Ergebnis steht danach mit Größe und Änderungszeit in `~/.local/state/zotero-aufraeumen/scans_geprueft.tsv`, spätere Läufe lesen nur neue und geänderte Dateien. `--probe N` rechnet die ersten N Dateien nach `/tmp/zotero-ordnen/klein/`, ohne in Zotero etwas zu ändern. `--schreiben` bearbeitet alle und ersetzt die Datei des Anhangs über die lokale Schnittstelle (`If-Match` mit der alten Prüfsumme), schon gerechnete Dateien werden wiederverwendet. Jeder ersetzte Anhang kommt nach `~/.local/state/zotero-aufraeumen/aufbereitet.tsv` und wird beim nächsten Lauf übersprungen. Zotero lädt die neuen Dateien beim nächsten Abgleich hoch. `--ohne-texterkennung` verkleinert nur.
 
 `importieren --verkleinern-ab MB` verkleinert PDFs ab der angegebenen Größe schon vor dem Hochladen. Das hilft bei Dateien, an denen das Hochladen über die lokale Schnittstelle scheitert.
 

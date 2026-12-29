@@ -29,6 +29,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -455,7 +456,10 @@ def pdf_verkleinern(quelle, ziel, dpi):
     s_alt, s_neu = seitenzahl(quelle), seitenzahl(ziel)
     if s_alt != s_neu:
         return False, f"Seitenzahl weicht ab ({s_alt} statt {s_neu})"
-    if sum(seitentexte(ziel)) < 0.95 * sum(seitentexte(quelle)):
+    text_neu, text_alt = seitentexte(ziel), seitentexte(quelle)
+    if text_neu is None or text_alt is None:
+        return False, "Text ließ sich nicht rechtzeitig vergleichen"
+    if sum(text_neu) < 0.95 * sum(text_alt):
         return False, "beim Verkleinern ging Text verloren"
     return True, ""
 
@@ -479,6 +483,56 @@ def speicherdatei(key, data):
     return None
 
 
+def scans_suchen(anhaenge):
+    """Prüft (Schlüssel, Pfad)-Paare mit scan_ohne_text, mehrere Dateien gleichzeitig, und zeigt den
+    Fortschritt. Ergebnisse kommen mit Größe und Änderungszeit nach GEPRUEFT, sodass spätere Läufe
+    nur neue und geänderte Dateien lesen. Gibt die Schlüssel der Scans ohne Text zurück."""
+    bekannt = {}
+    if GEPRUEFT.exists():
+        with open(GEPRUEFT, encoding="utf-8") as f:
+            for zeile in f:
+                teile = zeile.rstrip("\n").split("\t")
+                if len(teile) == 4:
+                    bekannt[tuple(teile[:3])] = teile[3]
+    scans, offen, unklar = set(), [], 0
+    for key, pfad in anhaenge:
+        st = pfad.stat()
+        kennung = (key, str(st.st_size), str(st.st_mtime_ns))
+        if kennung not in bekannt:
+            offen.append((kennung, pfad))
+        elif bekannt[kennung]:
+            scans.add(key)
+    if not offen:
+        return scans
+    schritt = 1 if sys.stdout.isatty() else max(1, len(offen) // 10)
+    beginn = time.monotonic()
+    GEPRUEFT.parent.mkdir(parents=True, exist_ok=True)
+    with open(GEPRUEFT, "a", encoding="utf-8") as f, ThreadPoolExecutor(os.cpu_count() or 2) as gruppe:
+        laeufe = {gruppe.submit(scan_ohne_text, pfad): kennung for kennung, pfad in offen}
+        try:
+            for nr, lauf in enumerate(as_completed(laeufe), 1):
+                art, kennung = lauf.result(), laeufe[lauf]
+                if art is None:
+                    unklar += 1
+                else:
+                    f.write("\t".join((*kennung, art)) + "\n")
+                    f.flush()
+                if art:
+                    scans.add(kennung[0])
+                if nr % schritt == 0 or nr == len(offen):
+                    rest = (time.monotonic() - beginn) / nr * (len(offen) - nr)
+                    dauer = f", noch etwa {rest / 60:.0f} Min." if nr < len(offen) else "."
+                    print(f"  {nr} von {len(offen)} geprüft{dauer}".ljust(60),
+                          end="\r" if schritt == 1 and nr < len(offen) else "\n", flush=True)
+        except KeyboardInterrupt:
+            gruppe.shutdown(wait=False, cancel_futures=True)
+            sys.exit("\nAbgebrochen. Was schon geprüft ist, wird beim nächsten Lauf nicht neu gelesen.")
+    if unklar:
+        print(f"  Nicht rechtzeitig fertig geworden: {unklar}, sie kommen beim nächsten Lauf wieder dran.")
+    return scans
+
+
+GEPRUEFT = ZUSTAND / "scans_geprueft.tsv"
 AUFBEREITET = ZUSTAND / "aufbereitet.tsv"
 VERWORFEN = ZUSTAND / "aufbereiten_verworfen.tsv"
 
@@ -495,12 +549,12 @@ def hat_text(pfad, seiten=6, mindestens=300):
 
 
 def seitentexte(pfad):
-    """Zahl der Zeichen ohne Leerraum je Seite."""
+    """Zahl der Zeichen ohne Leerraum je Seite, None bei Zeitüberschreitung."""
     try:
         t = subprocess.run(["pdftotext", "-q", str(pfad), "-"], capture_output=True, text=True,
                            errors="replace", timeout=300).stdout
     except subprocess.TimeoutExpired:
-        return []
+        return None
     return [len(re.sub(r"\s", "", s)) for s in t.split("\f")[:-1]]
 
 
@@ -508,8 +562,11 @@ def scan_ohne_text(pfad, arm=200):
     """Prüft im ganzen Dokument, ob mindestens die Hälfte der Seiten Scans ohne brauchbaren Text
     sind. Ein Deckblatt mit Text oder ein Vermerk des Archivs auf jeder Seite täuscht so nicht.
     Als Scan zählt eine Seite mit weniger als „arm“ Zeichen und Bildern von zusammen mindestens
-    einer halben Million Pixel. Gibt "" zurück oder die Betriebsart für ocrmypdf."""
+    einer halben Million Pixel. Gibt "" zurück oder die Betriebsart für ocrmypdf, None, wenn
+    die Prüfung an der Zeit scheitert."""
     texte = seitentexte(pfad)
+    if texte is None:
+        return None
     duenn = {nr for nr, n in enumerate(texte, 1) if n < arm}
     if not texte or len(duenn) * 2 < len(texte):
         return ""
@@ -517,7 +574,7 @@ def scan_ohne_text(pfad, arm=200):
         liste = subprocess.run(["pdfimages", "-list", str(pfad)], capture_output=True, text=True,
                                errors="replace", timeout=300).stdout
     except subprocess.TimeoutExpired:
-        liste = ""
+        return None
     pixel = Counter()
     for zeile in liste.splitlines()[2:]:
         w = zeile.split()
@@ -692,7 +749,7 @@ def datei_ersetzen(z, key, alt_md5, pfad, name):
         return str(e.code if isinstance(e, SystemExit) else e)
 
 
-def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=False, je_seite=0):
+def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=False, je_seite=0, nur=()):
     werkzeuge_pruefen("gs", "pdfinfo", "pdftotext", "pdfimages", *(["ocrmypdf"] if texterkennung else []))
     erledigt = set()
     if AUFBEREITET.exists():
@@ -703,17 +760,26 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
         with open(VERWORFEN, encoding="utf-8") as f:
             verworfen = {tuple(zeile.split("\t")[:3]) for zeile in f if zeile.strip()}
     print("Prüfe PDF-Anhänge auf Größe" + (" und Textschicht" if texterkennung else "") + " ...", flush=True)
-    kandidaten = []
+    anhaenge = []
     for item in z.alle("items"):
         d = item["data"]
         if d["itemType"] != "attachment" or d.get("linkMode") != "imported_file" or d["key"] in erledigt:
             continue
-        pfad = speicherdatei(d["key"], d)
-        if not pfad or pfad.suffix.lower() != ".pdf":
+        if nur and d["key"] not in nur and d.get("parentItem") not in nur:
             continue
+        pfad = speicherdatei(d["key"], d)
+        if pfad and pfad.suffix.lower() == ".pdf":
+            anhaenge.append((d, pfad))
+    if nur:
+        fehlt = set(nur) - {k for d, _ in anhaenge for k in (d["key"], d.get("parentItem"))}
+        if fehlt:
+            sys.exit("Kein offener PDF-Anhang zu: " + ", ".join(sorted(fehlt)))
+    scans = scans_suchen([(d["key"], pfad) for d, pfad in anhaenge]) if texterkennung else set()
+    kandidaten = []
+    for d, pfad in anhaenge:
         gross = pfad.stat().st_size >= ab_mb * 1e6 and \
             (not je_seite or pfad.stat().st_size >= je_seite * 1e3 * (seitenzahl(pfad) or 1))
-        ocr = texterkennung and bool(scan_ohne_text(pfad))
+        ocr = d["key"] in scans
         if (gross or ocr) and verworfen:
             md5 = pruefsumme(pfad)
             gross = gross and (d["key"], md5, "verkleinern") not in verworfen
@@ -730,7 +796,7 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
     if not schreiben and not probe:
         for d, pfad, ocr, gross in kandidaten:
             was = " + ".join(x for x, ja in (("Texterkennung", ocr), ("verkleinern", gross)) if ja)
-            print(f"  {pfad.stat().st_size / 1e6:6.0f} MB  {was:28} {pfad.name[:70]}")
+            print(f"  {pfad.stat().st_size / 1e6:6.0f} MB  {d['key']}  {was:28} {pfad.name[:70]}")
         print("Probelauf, nichts bearbeitet. Mit --probe N die ersten N nach "
               f"{KLEIN} rechnen, mit --schreiben alle bearbeiten und in Zotero ersetzen.")
         return
@@ -1849,6 +1915,8 @@ def main():
     v.add_argument("--dpi", type=int, default=200, help="Bildauflösung beim Verkleinern (Standard 200)")
     v.add_argument("--ohne-texterkennung", action="store_true", help="nur verkleinern")
     v.add_argument("--probe", type=int, default=0, metavar="N", help="die ersten N nur zur Ansicht rechnen")
+    v.add_argument("--nur", nargs="+", default=[], metavar="SCHLÜSSEL",
+                   help="nur diese Anhänge oder Einträge, angegeben mit ihrem Schlüssel in Zotero")
     v.add_argument("--erneut", action="store_true", help="auch Dateien, die früher verworfen wurden")
     v.add_argument("--schreiben", action="store_true")
     k = unter.add_parser("katalog", help="Literaturliste gegen einen Bibliothekskatalog im K10plus prüfen")
@@ -1891,7 +1959,7 @@ def main():
                            args.hoechstens)
     elif args.befehl == "aufbereiten":
         befehl_aufbereiten(z, args.ab, args.dpi, not args.ohne_texterkennung, args.probe, args.schreiben,
-                           args.erneut, args.je_seite)
+                           args.erneut, args.je_seite, args.nur)
     elif args.befehl == "extra":
         befehl_extra(z, args.muster, args.schreiben)
     elif args.befehl == "katalog":
