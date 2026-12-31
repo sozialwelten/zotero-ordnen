@@ -374,28 +374,49 @@ def auftraege_lesen(tabelle):
     return auftraege, sonst, pruefen
 
 
-def datei_hochladen(z, key, pfad, md5, name=None):
-    st = pfad.stat()
-    antwort = z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
-                        formular={"md5": md5, "filename": name or pfad.name, "filesize": st.st_size,
-                                  "mtime": int(st.st_mtime * 1000)})
-    if antwort.get("exists"):
-        return
-    url = antwort["url"]
-    if url.startswith("/"):
-        url = BASIS.rsplit("/api", 1)[0] + url
-    with open(pfad, "rb") as f:
-        inhalt = f.read()
-    req = urllib.request.Request(url, data=inhalt, method="POST")
-    req.add_header("Content-Type", antwort.get("contentType") or "application/octet-stream")
+def datei_ablegen(ziel, inhalt):
+    """Schreibt eine Datei in den Speicherordner von Zotero und prüft sie. Weil Inhalt und
+    Änderungszeit von den zuletzt abgeglichenen Werten abweichen, erkennt Zotero sie beim nächsten
+    Abgleich als geändert und lädt sie hoch."""
+    teil = ziel.with_name(ziel.name + ".teil")
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
-            if r.status != 201:
-                raise RuntimeError(f"unerwartete Antwort {r.status}")
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{e.code}: {e.read().decode(errors='replace')}")
-    z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
-              formular={"upload": antwort["uploadKey"]})
+        teil.write_bytes(inhalt)
+        os.replace(teil, ziel)
+    finally:
+        teil.unlink(missing_ok=True)
+    if ziel.stat().st_size != len(inhalt) or pruefsumme(ziel) != hashlib.md5(inhalt).hexdigest():
+        raise RuntimeError("Datei im Speicherordner stimmt nicht mit der Vorlage überein")
+
+
+def datei_hochladen(z, key, pfad, md5, name=None):
+    """Gibt einem neuen Anhang seine Datei. Läuft in Zotero ein Abgleich, während der Anhang noch
+    leer ist, gilt er danach als abgeglichen und die Datei bliebe für immer nur auf diesem Rechner.
+    Deshalb bekommt Zotero über die Schnittstelle zuerst eine Fassung mit einem angehängten
+    Zeilenumbruch und einer älteren Änderungszeit, die richtige Datei kommt danach in den
+    Speicherordner."""
+    inhalt = pfad.read_bytes()
+    if hashlib.md5(inhalt).hexdigest() != md5:
+        raise RuntimeError("Datei hat sich seit der Prüfung geändert")
+    name = name or pfad.name
+    vorab = inhalt + b"\n"
+    antwort = z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
+                        formular={"md5": hashlib.md5(vorab).hexdigest(), "filename": name,
+                                  "filesize": len(vorab), "mtime": int((time.time() - 600) * 1000)})
+    if not antwort.get("exists"):
+        url = antwort["url"]
+        if url.startswith("/"):
+            url = BASIS.rsplit("/api", 1)[0] + url
+        req = urllib.request.Request(url, data=vorab, method="POST")
+        req.add_header("Content-Type", antwort.get("contentType") or "application/octet-stream")
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                if r.status != 201:
+                    raise RuntimeError(f"unerwartete Antwort {r.status}")
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"{e.code}: {e.read().decode(errors='replace')}")
+        z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-None-Match": "*"},
+                  formular={"upload": antwort["uploadKey"]})
+    datei_ablegen(DATENORDNER / "storage" / key / name, inhalt)
 
 
 def anhang_mit_datei(z, key, pfad, md5, name=None):
@@ -726,27 +747,18 @@ def pdf_texterkennung(quelle, ziel, dpi=250):
     return False, "; ".join(gruende), ""
 
 
-def datei_ersetzen(z, key, alt_md5, pfad, name):
-    """Ersetzt die Datei eines Anhangs. Gibt None oder die Fehlermeldung zurück."""
+def datei_ersetzen(alt_md5, pfad, ziel):
+    """Ersetzt die Datei eines Anhangs. Gibt None oder die Fehlermeldung zurück.
+    Bewusst nicht über die Schnittstelle: Eine dort ersetzte Datei hält Zotero sofort für
+    abgeglichen und lädt sie nie hoch
+    (https://forums.zotero.org/discussion/134511, geprüft im Dezember 2026)."""
     try:
-        st = pfad.stat()
-        neu_md5 = pruefsumme(pfad)
-        antwort = z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-Match": alt_md5},
-                            formular={"md5": neu_md5, "filename": name, "filesize": st.st_size,
-                                      "mtime": int(st.st_mtime * 1000)})
-        if not antwort.get("exists"):
-            url = antwort["url"]
-            if url.startswith("/"):
-                url = BASIS.rsplit("/api", 1)[0] + url
-            req = urllib.request.Request(url, data=pfad.read_bytes(), method="POST")
-            req.add_header("Content-Type", antwort.get("contentType") or "application/octet-stream")
-            with urllib.request.urlopen(req, timeout=600):
-                pass
-            z.anfrage("POST", f"{BIB}/items/{key}/file", kopf={"If-Match": alt_md5},
-                      formular={"upload": antwort["uploadKey"]})
+        if pruefsumme(ziel) != alt_md5:
+            return "Datei wurde inzwischen geändert"
+        datei_ablegen(ziel, pfad.read_bytes())
         return None
-    except (urllib.error.HTTPError, urllib.error.URLError, SystemExit, OSError) as e:
-        return str(e.code if isinstance(e, SystemExit) else e)
+    except (RuntimeError, OSError) as e:
+        return str(e)
 
 
 def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=False, je_seite=0, nur=()):
@@ -848,7 +860,7 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
         if not schreiben:
             print(f"{zeile}  Probe: {aktuell}", flush=True)
             continue
-        fehler = datei_ersetzen(z, d["key"], md5, aktuell, pfad.name)
+        fehler = datei_ersetzen(md5, aktuell, pfad)
         if fehler:
             fehler_liste.append(pfad.name)
             print(f"{zeile}  NICHT ersetzt: {fehler}", flush=True)
@@ -860,6 +872,8 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
     print(f"Zusammen {vorher:,.0f} MB -> {nachher:,.0f} MB.".replace(",", "."))
     if fehler_liste:
         print(f"Nicht ersetzt: {len(fehler_liste)}")
+    if schreiben and nachher:
+        print("In Zotero jetzt abgleichen, erst dann liegen die neuen Fassungen auch auf dem Server.")
     if not schreiben:
         print(f"Probe, in Zotero nichts geändert. Die Dateien liegen zum Ansehen in {KLEIN}.")
 
