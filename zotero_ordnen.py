@@ -611,9 +611,11 @@ def scan_ohne_text(pfad, arm=200):
 
 
 def _ocrmypdf(quelle, ziel, sprachen, art="--skip-text"):
-    """Ein Lauf von ocrmypdf. Gibt None oder die letzte Fehlerzeile zurück."""
+    """Ein Lauf von ocrmypdf. Seiten, die auf dem Kopf oder quer stehen, werden dabei gedreht,
+    wenn die Daten dafür (osd) da sind. Gibt None oder die letzte Fehlerzeile zurück."""
     tmp = ziel.with_suffix(".teil")
-    lauf = subprocess.run(["ocrmypdf", "-q", "-l", sprachen, art, "--output-type", "pdf",
+    drehen = ["--rotate-pages"] if _tesseract_kann("osd") else []
+    lauf = subprocess.run(["ocrmypdf", "-q", "-l", sprachen, art, *drehen, "--output-type", "pdf",
                            "--optimize", "1", str(quelle), str(tmp)], capture_output=True, text=True)
     if lauf.returncode != 0 or not tmp.exists():
         tmp.unlink(missing_ok=True)
@@ -674,11 +676,11 @@ def _neu_rastern(quelle, ziel, dpi):
         shutil.rmtree(ordner, ignore_errors=True)
 
 
-def _fraktur_da():
+def _tesseract_kann(daten):
     if not shutil.which("tesseract"):
         return False
     t = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True).stdout
-    return "frk" in t.split()
+    return daten in t.split()
 
 
 def pdf_texterkennung(quelle, ziel, dpi=250):
@@ -741,7 +743,7 @@ def pdf_texterkennung(quelle, ziel, dpi=250):
                 else:
                     versuche.append(("Texterkennung nach Entschlüsseln", offen, sprachen))
             versuche.append(("Texterkennung nach Neurastern", None, sprachen))
-        elif "kaum Text" in grund and _fraktur_da():
+        elif "kaum Text" in grund and _tesseract_kann("frk"):
             versuche.append(("Texterkennung Fraktur", quelle, "frk+deu"))
     aufraeumen()
     return False, "; ".join(gruende), ""
@@ -874,6 +876,8 @@ def befehl_aufbereiten(z, ab_mb, dpi, texterkennung, probe, schreiben, erneut=Fa
         print(f"Nicht ersetzt: {len(fehler_liste)}")
     if schreiben and nachher:
         print("In Zotero jetzt abgleichen, erst dann liegen die neuen Fassungen auch auf dem Server.")
+        print("Zotero sucht in ersetzten Dateien noch im alten Text. Dafür die Einträge in Zotero markieren "
+              "und im Kontextmenü neu indizieren lassen.")
     if not schreiben:
         print(f"Probe, in Zotero nichts geändert. Die Dateien liegen zum Ansehen in {KLEIN}.")
 
